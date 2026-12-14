@@ -1,0 +1,346 @@
+/* Tcl entry point exported by the same shared library as VMD's molfile reader.
+ * Tcl owns the lifetime of every session. HDF5 calls run on VMD's Tcl thread. */
+#include <tcl.h>
+#include "cndb_http.h"
+#include "cndb_index.h"
+#include "cndb_controls.h"
+
+typedef struct {
+  char *source;
+  hid_t file;
+  cndb_catalog *catalog;
+  Tcl_Obj *names;
+  int remote, text, refs, has_root;
+} source_t;
+
+typedef struct {
+  source_t *last;
+  unsigned long serial;
+} interpreter_t;
+
+typedef struct {
+  handle_t *reader;
+  source_t *source;
+  float *coords;
+} session_t;
+
+static int tcl_error(Tcl_Interp *interp, const char *message) {
+  Tcl_SetObjResult(interp, Tcl_NewStringObj(message, -1));
+  return TCL_ERROR;
+}
+
+static void source_release(source_t *src) {
+  if (!src || --src->refs) return;
+  if (src->file >= 0) H5Fclose(src->file);
+  if (src->catalog) cndb_catalog_free(src->catalog);
+  Tcl_DecrRefCount(src->names);
+  free(src->source);
+  free(src);
+}
+
+static void release_interpreter(ClientData data, Tcl_Interp *interp) {
+  interpreter_t *state = data;
+  source_release(state->last);
+  free(state);
+}
+
+static int append_name(const char *name, void *data) {
+  return Tcl_ListObjAppendElement(NULL, data, Tcl_NewStringObj(name, -1)) == TCL_OK ? 0 : -1;
+}
+
+static int append_key(const char *key, void *data) {
+  return add_frame(data, key, 0);
+}
+
+static herr_t inspect_link(hid_t parent, const char *key, const H5L_info_t *info, void *data) {
+  source_t *src = data;
+  if (!src->has_root && digits(frame_number(key))) {
+    hid_t frame = H5Dopen2(parent, key, H5P_DEFAULT);
+    if (frame >= 0) {
+      H5Dclose(frame);
+      src->has_root = 1;
+      return append_name("/", src->names);
+    }
+  }
+  hid_t group = H5Gopen2(parent, key, H5P_DEFAULT);
+  if (group < 0) return 0;
+  hid_t spatial = H5Gopen2(group, "spatial_position", H5P_DEFAULT);
+  H5Gclose(group);
+  if (spatial < 0) return 0;
+  H5Gclose(spatial);
+  return append_name(key, src->names);
+}
+
+static source_t *open_source(Tcl_Interp *interp, const char *path) {
+  source_t *src = calloc(1, sizeof(*src));
+  if (!src) return NULL;
+  src->refs = 1;
+  src->file = -1;
+  src->names = Tcl_NewListObj(0, NULL);
+  Tcl_IncrRefCount(src->names);
+  src->source = strdup(path);
+  if (!src->source) goto fail;
+  src->remote = !strncmp(path, "https://", 8) || !strncmp(path, "http://", 7);
+  if (src->remote) {
+    src->file = cndb_http_open(path);
+    if (src->file < 0) {
+      tcl_error(interp, "Unable to open remote CNDB. Check HTTPS and HTTP 206 byte-range support.");
+      goto fail;
+    }
+    src->catalog = cndb_catalog_load(src->file);
+  } else if (H5Fis_hdf5(path) > 0) {
+    src->file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (src->file < 0) goto fail;
+  } else {
+    FILE *in = fopen(path, "r");
+    if (!in) {
+      tcl_error(interp, "Cannot open local file");
+      goto fail;
+    }
+    fclose(in);
+    src->text = 1;
+    append_name("/", src->names);
+    return src;
+  }
+  if (src->catalog) {
+    if (cndb_catalog_names(src->catalog, append_name, src->names) < 0) goto fail;
+  } else if (H5Literate(src->file, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, inspect_link, src) < 0) {
+    goto fail;
+  }
+  int count;
+  if (Tcl_ListObjLength(interp, src->names, &count) != TCL_OK || !count) {
+    tcl_error(interp, "No chromosome trajectory found");
+    goto fail;
+  }
+  return src;
+fail:
+  source_release(src);
+  return NULL;
+}
+
+static void release_session(ClientData data) {
+  session_t *session = data;
+  close_reader(session->reader);
+  source_release(session->source);
+  free(session->coords);
+  free(session);
+}
+
+static void put_value(Tcl_Obj *dict, const char *name, Tcl_Obj *value) {
+  Tcl_DictObjPut(NULL, dict, Tcl_NewStringObj(name, -1), value);
+}
+
+static Tcl_Obj *structure_dict(handle_t *h) {
+  Tcl_Obj *result = Tcl_NewDictObj();
+  Tcl_Obj *rows = Tcl_NewListObj(0, NULL);
+  for (int i = 0; i < h->n; i++) {
+    molfile_atom_t *a = h->atoms + i;
+    Tcl_Obj *values[] = {Tcl_NewStringObj(a->type, -1), Tcl_NewIntObj(a->resid),
+                         Tcl_NewStringObj(a->chain, -1), Tcl_NewStringObj(a->segid, -1),
+                         Tcl_NewDoubleObj(a->bfactor),
+                         Tcl_NewDoubleObj(h->has_genomic_positions ? a->occupancy : 1)};
+    Tcl_ListObjAppendElement(NULL, rows, Tcl_NewListObj(6, values));
+  }
+  put_value(result, "sites", rows);
+  put_value(result, "total", Tcl_NewIntObj(h->n));
+  put_value(result, "frames", Tcl_NewIntObj(h->nf));
+  return result;
+}
+
+static Tcl_Obj *transfer_stats(session_t *session) {
+  Tcl_Obj *result = Tcl_NewDictObj();
+  unsigned long long requests = 0, bytes = 0, size = 0;
+  if (session->source->remote)
+    cndb_http_stats(session->reader->file, &requests, &bytes, &size);
+  put_value(result, "requests", Tcl_NewWideIntObj(requests));
+  put_value(result, "bytes", Tcl_NewWideIntObj(bytes));
+  put_value(result, "size", Tcl_NewWideIntObj(size));
+  return result;
+}
+
+static int stream_position(Tcl_Interp *interp, session_t *session, int pos) {
+  handle_t *h = session->reader;
+  if (pos < 0 || pos >= h->nf) return tcl_error(interp, "Frame position out of range");
+  float *coords = session->coords;
+  frame_t *frame = h->frames + pos;
+  int rc;
+  H5E_BEGIN_TRY {
+    rc = h->text ? text_frame(h, frame->offset, coords, 0) : load_coordinates(h, frame->key, coords);
+  } H5E_END_TRY;
+  if (rc < 0) return tcl_error(interp, "Cannot read frame or its topology changed");
+  int count = 0;
+  double center[3] = {0, 0, 0};
+  for (int i = 0; i < h->n; i++) {
+    float *xyz = coords + (size_t)i * 3;
+    if (isnan(xyz[0]) && isnan(xyz[1]) && isnan(xyz[2])) continue;
+    for (int k = 0; k < 3; k++) {
+      xyz[k] = (float)(xyz[k] * h->scale);
+      if (!isfinite(xyz[k]))
+        return tcl_error(interp, "Partial or invalid site. Only complete NaN triplets denote missing sites.");
+      center[k] += xyz[k];
+    }
+    count++;
+  }
+  if (count) {
+    for (int k = 0; k < 3; k++) center[k] /= count;
+  }
+
+  /* A VMD molecule has a fixed atom count. Hidden slots at the observed
+   * centroid (origin for a fully empty frame) keep display bounds finite.
+   * The user mask is authoritative, including when no sites are visible. */
+  Tcl_Obj *rows = Tcl_NewListObj(0, NULL);
+  Tcl_Obj *adjacency = Tcl_NewListObj(0, NULL);
+  int bond = 0;
+  for (int i = 0; i < h->n; i++) {
+    float *xyz = coords + (size_t)i * 3;
+    int visible = isfinite(xyz[0]);
+    Tcl_Obj *row[4];
+    for (int k = 0; k < 3; k++) row[k] = Tcl_NewDoubleObj(visible ? xyz[k] : center[k]);
+    row[3] = Tcl_NewIntObj(visible);
+    Tcl_ListObjAppendElement(NULL, rows, Tcl_NewListObj(4, row));
+
+    Tcl_Obj *partners = Tcl_NewListObj(0, NULL);
+    while (bond < h->nb && h->to[bond] < i + 1) bond++;
+    for (int j = bond; j < h->nb && h->from[j] <= i + 1; j++) {
+      int other = (h->to[j] == i + 1 ? h->from[j] : h->to[j]) - 1;
+      if (visible && isfinite(coords[(size_t)other * 3]))
+        Tcl_ListObjAppendElement(NULL, partners, Tcl_NewIntObj(other));
+    }
+    Tcl_ListObjAppendElement(NULL, adjacency, partners);
+  }
+  Tcl_Obj *result = Tcl_NewDictObj();
+  put_value(result, "values", rows);
+  put_value(result, "bonds", adjacency);
+  put_value(result, "observed", Tcl_NewIntObj(count));
+  put_value(result, "position", Tcl_NewIntObj(pos));
+  put_value(result, "frame_id", Tcl_NewStringObj(frame->key, -1));
+  Tcl_SetObjResult(interp, result);
+  return TCL_OK;
+}
+
+static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
+  session_t *session = data;
+  if (objc < 2) return tcl_error(interp, "Expected structure, frame, stats or close");
+  const char *op = Tcl_GetString(objv[1]);
+  if (!strcmp(op, "frame") && objc == 3) {
+    /* Tcl's integer conversion accepts octal and can wrap large negative
+     * values into valid positions. Match the panel's decimal input rules. */
+    int length, pos = 0;
+    const char *s = Tcl_GetStringFromObj(objv[2], &length);
+    if (!length) return tcl_error(interp, "Expected a decimal frame position");
+    for (int i = 0; i < length; i++) {
+      int digit = s[i] - '0';
+      if (digit < 0 || digit > 9) return tcl_error(interp, "Expected a decimal frame position");
+      if (pos > (INT_MAX - digit) / 10) return tcl_error(interp, "Frame position out of range");
+      pos = 10 * pos + digit;
+    }
+    return stream_position(interp, session, pos);
+  }
+  if (objc != 2) return tcl_error(interp, "Unexpected command arguments");
+  if (!strcmp(op, "structure")) Tcl_SetObjResult(interp, structure_dict(session->reader));
+  else if (!strcmp(op, "stats")) Tcl_SetObjResult(interp, transfer_stats(session));
+  else if (!strcmp(op, "close")) Tcl_DeleteCommand(interp, Tcl_GetString(objv[0]));
+  else return tcl_error(interp, "Unknown reader operation");
+  return TCL_OK;
+}
+
+static int open_stream_groups(handle_t *h, const char *name, cndb_catalog *catalog) {
+  if (open_groups(h, name) < 0) return -1;
+  if (catalog && cndb_catalog_matches(catalog, name, h->group, h->spatial)) {
+    if (cndb_catalog_frames(catalog, name, append_key, h) < 0 || !h->nf) return -1;
+    qsort(h->frames, (size_t)h->nf, sizeof(frame_t), order);
+    /* An index with duplicate JSON keys can pass a link-count check while
+     * omitting a frame. Discard it and enumerate HDF5 using the same buffer. */
+    for (int i = 1; i < h->nf; i++) {
+      if (strcmp(h->frames[i - 1].key, h->frames[i].key)) continue;
+      while (h->nf) free(h->frames[--h->nf].key);
+      break;
+    }
+  }
+  /* If the index predates a trajectory update, HDF5 provides the current keys. */
+  return read_hdf_structure(h);
+}
+
+static int start_session(Tcl_Interp *interp, interpreter_t *state, source_t *src, const char *name) {
+  int n;
+  Tcl_ListObjLength(interp, src->names, &n);
+  if (!*name && n == 1) {
+    Tcl_Obj *only;
+    Tcl_ListObjIndex(interp, src->names, 0, &only);
+    name = Tcl_GetString(only);
+  }
+  if (!*name) return tcl_error(interp, "Select a trajectory with -trajectory from ::cndb::inspect");
+  int match = 0;
+  for (int i = 0; i < n; i++) {
+    Tcl_Obj *item;
+    Tcl_ListObjIndex(interp, src->names, i, &item);
+    if (!strcmp(name, Tcl_GetString(item))) { match = 1; break; }
+  }
+  if (!match) return tcl_error(interp, "Unknown trajectory. Select a name returned by ::cndb::inspect.");
+  session_t *session = calloc(1, sizeof(*session));
+  if (!session) return tcl_error(interp, "Unable to allocate session");
+  handle_t *h = session->reader = new_reader();
+  session->source = src;
+  src->refs++;
+  if (!h) goto fail;
+  if (src->text) {
+    if (open_text(h, src->source) < 0) goto fail;
+  } else {
+    h->file = H5Freopen(src->file);
+    if (h->file < 0 || open_stream_groups(h, name, src->catalog) < 0) goto fail;
+  }
+  if (bonds(h) < 0) goto fail;
+  session->coords = calloc((size_t)h->n, 3 * sizeof(float));
+  if (!session->coords) goto fail;
+  char cmd[80];
+  snprintf(cmd, sizeof(cmd), "::cndb::_session%lu", ++state->serial);
+  Tcl_CreateObjCommand(interp, cmd, session_cmd, session, release_session);
+  Tcl_SetObjResult(interp, Tcl_NewStringObj(cmd, -1));
+  return TCL_OK;
+fail:
+  release_session(session);
+  return tcl_error(interp, "Unable to open trajectory. Check its layout, types and source availability.");
+}
+
+static int source_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
+  interpreter_t *state = data;
+  if (objc == 2 && !strcmp(Tcl_GetString(objv[1]), "release")) {
+    source_release(state->last);
+    state->last = NULL;
+    return TCL_OK;
+  }
+  if (objc < 3 || objc > 4) return tcl_error(interp, "Expected inspect path or open path trajectory");
+  const char *path = Tcl_GetString(objv[2]);
+  int inspect = !strcmp(Tcl_GetString(objv[1]), "inspect");
+  int result = TCL_ERROR;
+  H5E_BEGIN_TRY {
+    source_t *src = state->last;
+    /* An explicit inspection refreshes even an unchanged URL. Existing
+     * sessions retain their own reference to the previous file version. */
+    if (inspect || !src || strcmp(src->source, path)) {
+      source_release(src);
+      state->last = src = open_source(interp, path);
+    }
+    if (src && inspect) {
+      Tcl_SetObjResult(interp, src->names);
+      result = TCL_OK;
+    } else if (src && !strcmp(Tcl_GetString(objv[1]), "open")) {
+      result = start_session(interp, state, src, objc == 4 ? Tcl_GetString(objv[3]) : "");
+    }
+  } H5E_END_TRY;
+  if (result == TCL_ERROR && !*Tcl_GetStringResult(interp))
+    return tcl_error(interp, "Unable to inspect CNDB metadata");
+  return result;
+}
+
+VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
+  if (!Tcl_InitStubs(interp, "8.6", 0)) return TCL_ERROR;
+  if (Tcl_Eval(interp, "namespace eval ::cndb {}") != TCL_OK) return TCL_ERROR;
+  interpreter_t *state = calloc(1, sizeof(*state));
+  if (!state) return TCL_ERROR;
+  Tcl_SetAssocData(interp, "cndb.stream", release_interpreter, state);
+  Tcl_CreateObjCommand(interp, "::cndb::_source", source_cmd, state, NULL);
+  if (Tcl_EvalEx(interp, cndb_controls, -1, TCL_EVAL_GLOBAL) != TCL_OK)
+    return TCL_ERROR;
+  return Tcl_PkgProvide(interp, "cndb_native", "0.5");
+}

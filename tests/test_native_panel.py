@@ -1,0 +1,138 @@
+"""Opt in on a desktop to exercise VMD's bundled Tk menu and controls."""
+import os
+import subprocess
+
+import h5py
+import numpy as np
+import pytest
+
+from test_native_range import launcher
+
+
+PANEL_TEST = r"""
+after 300 {
+set resultFile [open panel-result.txt w]
+if {[catch {
+    menu cndb_stream on
+    update
+    set b .cndb_stream.body
+    if {![winfo ismapped $b]} {error "Panel did not appear"}
+    set ::cndb::panel::source $env(TEST_INPUT)
+    $b.inspect invoke
+    update
+    if {[$b.pair.rep cget -values] ne "replica2 replica10"} {error "Wrong replica list"}
+    if {[$b.pair.chr cget -values] ne "chr1 chr21"} {error "Wrong initial chromosomes"}
+    $b.pair.chr current 1
+    event generate $b.pair.chr <<ComboboxSelected>>
+    update
+    if {$::cndb::panel::trajectory ne "replica2_chr21"} {error "Wrong group"}
+    $b.pair.rep current 1
+    event generate $b.pair.rep <<ComboboxSelected>>
+    update
+    if {[$b.pair.chr cget -values] ne "chr7" ||
+        $::cndb::panel::trajectory ne "replica10_chr7"} {error "Invalid replica pair"}
+    $b.open invoke
+    set m $::cndb::panel::molecule
+    if {[dict get [::cndb::stats $m] total] != 7} {error "Wrong molecule"}
+    if {[catch {::cndb::compartment $m invalid}] == 0} {error "Invalid view accepted"}
+    axes location off
+    display update on
+    display update ui
+    foreach mode {a b other all} {
+        $b.views.$mode invoke
+        update
+        # The GUI coalesces rapid changes. Give it a redraw cycle before
+        # exporting each scene from this single startup script.
+        display update ui
+        after 220 {set ::drawn 1}
+        vwait ::drawn
+        render Tachyon panel-$mode.dat
+    }
+    mol addrep $m
+    set custom [expr {[molinfo $m get numreps] - 1}]
+    mol modselect $custom $m {index 3}
+    set before [::cndb::stats $m]
+    foreach {mode count} {all 7 b 3 other 1 a 3} {
+        $b.views.$mode invoke
+        if {$::cndb::panel::visible ne "$count sites shown"} {
+            error "Wrong count for $mode ($::cndb::panel::visible)"
+        }
+    }
+    if {[::cndb::stats $m] ne $before ||
+        [lindex [molinfo $m get [list [list selection $custom]]] 0] ne "index 3"} {
+        error "Filtering changed a stream or an unrelated representation"
+    }
+    $b.nav.next invoke
+    if {[dict get [::cndb::stats $m] observed] != 6} {error "Missing site is visible"}
+    if {$::cndb::panel::view ne "A" || $::cndb::panel::visible ne "2 sites shown"} {
+        error "Filter lost or masked site included after seek"
+    }
+    $b.views.all invoke
+    if {$::cndb::panel::visible ne "6 sites shown"} {error "All lost the mask"}
+    $b.nav.previous invoke
+    if {[dict get [::cndb::stats $m] frame_id] ne "1"} {error "Unexpected frame ID"}
+    $b.seek set 2
+    after 300 {set ::done 1}
+    vwait ::done
+    if {[dict get [::cndb::stats $m] frame_id] ne "t_99"} {error "Slider seek failed"}
+    $b.nav.play invoke
+    $b.nav.play invoke
+    if {$::cndb::panel::playing || $::cndb::panel::pending ne ""} {error "Pause failed"}
+    $b.release invoke
+    if {![$b.views.a instate disabled]} {error "Filter enabled without a stream"}
+    if {$m ni [molinfo list] || ![catch {::cndb::stats $m}]} {error "Snapshot failed"}
+    set ::cndb::panel::source $env(TEST_ROOT)
+    $b.inspect invoke
+    update
+    if {[winfo ismapped $b.pair] || ![winfo ismapped $b.groups]} {error "Root selector failed"}
+    $b.open invoke
+    set next $::cndb::panel::molecule
+    if {[dict get [::cndb::stats $next] total] != 4 || $m ni [molinfo list]} {
+        error "Previous snapshot lost or wrong root trajectory"
+    }
+    menu cndb_stream off
+    puts $resultFile PANEL_PASS
+} why]} {puts $resultFile "PANEL_ERROR $why $::errorInfo"}
+close $resultFile
+quit
+}
+"""
+
+
+@pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
+def test_native_vmd_menu_and_paired_selection(tmp_path, launcher):
+    path = tmp_path / "groups.cndb"
+    root = tmp_path / "single.cndb"
+    with h5py.File(path, "w") as hdf:
+        for name, n in [("replica2_chr21", 5), ("replica2_chr1", 6), ("replica10_chr7", 7)]:
+            spatial = hdf.create_group(f"{name}/spatial_position")
+            hdf[name]["types"] = np.array(["A1", "A2", "A", "B", "B1", "B4", "NA"][:n], dtype="S2")
+            coords = np.arange(3*n, dtype="f4").reshape(n, 3)
+            spatial["1"] = coords
+            spatial["t_99"] = coords + 10
+            coords[0] = np.nan
+            spatial["5"] = coords
+    with h5py.File(root, "w") as hdf:
+        hdf["1"] = np.arange(12, dtype="f4").reshape(4, 3)
+    script = tmp_path / "panel.tcl"
+    script.write_text(PANEL_TEST)
+    env = dict(HOME=str(tmp_path), PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+               TEST_INPUT=str(path), TEST_ROOT=str(root))
+    # Let VMD finish its startup script before testing redraws. Keep stdin
+    # open until quit so a non-interactive shell cannot trigger an early exit.
+    log = tmp_path / "vmd.log"
+    with log.open("w") as out, subprocess.Popen(
+        [str(launcher), "-e", str(script)], cwd=tmp_path, env=env,
+        stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            code = process.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+    status = tmp_path / "panel-result.txt"
+    assert code == 0 and status.exists(), log.read_text()
+    assert status.read_text().strip() == "PANEL_PASS", status.read_text()
+    for mode, count in {"all": 7, "a": 3, "b": 3, "other": 1}.items():
+        scene = (tmp_path / f"panel-{mode}.dat").read_text()
+        assert sum(line.lower().startswith("sphere ") for line in scene.splitlines()) == count, mode

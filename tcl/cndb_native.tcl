@@ -1,0 +1,97 @@
+# Loaded by Cndb_Init from the built-in molfile reader. All I/O is native.
+namespace eval ::cndb {
+    variable streams
+    variable infoByMol
+}
+
+proc ::cndb::inspect {path} {
+    return [lsort -dictionary [_source inspect $path]]
+}
+
+proc ::cndb::open {path args} {
+    variable streams
+    variable infoByMol
+    if {[llength $args] && ([llength $args] != 2 || [lindex $args 0] ne "-trajectory")} {
+        error "Usage: ::cndb::open path ?-trajectory name?"
+    }
+    set reader [_source open $path [lindex $args 1]]
+    set m -1
+    try {
+        set structure [$reader structure]
+        set m [mol new atoms [dict get $structure total]]
+        animate dup $m
+        set sel [atomselect $m all]
+        try {
+            $sel set name CA
+            $sel set resname CHR
+            $sel set {type resid chain segid beta occupancy} [dict get $structure sites]
+            $sel set mass 1.0
+            $sel set radius 0.5
+        } finally {
+            $sel delete
+        }
+        set streams($m) $reader
+        set infoByMol($m) [dict remove $structure sites]
+        frame $m 0
+        mol reanalyze $m
+        colorize $m {user > 0.5}
+        mol rename $m "CNDB [file tail [lindex [split $path ?] 0]] [lindex $args 1]"
+        return $m
+    } on error {reason options} {
+        unset -nocomplain streams($m) infoByMol($m)
+        catch {$reader close}
+        if {![array size streams]} {_source release}
+        if {$m >= 0} {catch {mol delete $m}}
+        return -options $options $reason
+    }
+}
+
+proc ::cndb::frame {m pos} {
+    variable streams
+    variable infoByMol
+    if {![info exists streams($m)] || $m ni [molinfo list]} {error "CNDB session is closed"}
+    # Validate and fetch the entire requested frame before editing the view.
+    set data [$streams($m) frame $pos]
+    set sel [atomselect $m all]
+    try {
+        $sel set {x y z user} [dict get $data values]
+        $sel setbonds [dict get $data bonds]
+    } finally {
+        $sel delete
+    }
+    dict set infoByMol($m) position [dict get $data position]
+    dict set infoByMol($m) frame_id [dict get $data frame_id]
+    dict set infoByMol($m) observed [dict get $data observed]
+    # An empty first frame has no bounding box or backbone length. Fit once,
+    # as soon as there are measurements, then preserve the user's camera.
+    if {[dict get $data observed] > 0 && ![dict exists $infoByMol($m) fitted]} {
+        if {[info exists ::cndb::managed($m)]} {colorize $m {user > 0.5}}
+        display resetview
+        dict set infoByMol($m) fitted 1
+    }
+    display update
+    return [dict get $data frame_id]
+}
+
+proc ::cndb::stats {m} {
+    variable streams
+    variable infoByMol
+    if {![info exists streams($m)]} {error "CNDB session is closed"}
+    return [dict merge $infoByMol($m) [$streams($m) stats]]
+}
+
+proc ::cndb::close {m} {
+    variable streams
+    variable infoByMol
+    if {![info exists streams($m)]} {return}
+    $streams($m) close
+    unset streams($m) infoByMol($m)
+    if {![array size streams]} {_source release}
+}
+
+proc ::cndb::cleanup {array m operation} {
+    if {![info exists ::vmd_initialize_structure($m)] || !$::vmd_initialize_structure($m)} {
+        ::cndb::close $m
+    }
+}
+trace add variable ::vmd_initialize_structure write ::cndb::cleanup

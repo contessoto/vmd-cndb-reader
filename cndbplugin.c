@@ -30,6 +30,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
+#include <float.h>
 #include <limits.h>
 #include <errno.h>
 #include <hdf5.h>
@@ -40,7 +41,7 @@
 #endif
 
 #define CNDB_READER_NAME "cndb"
-#define CNDB_READER_MINOR 5
+#define CNDB_READER_MINOR 10
 
 typedef struct { char *key; off_t offset; } frame_t;
 typedef struct { long long start, end; char chain_id[8]; } ndb_site_t;
@@ -48,8 +49,9 @@ typedef struct {
   hid_t file, group, spatial;
   FILE *text;
   int n, nf, current, nb, failed;
-  int has_genomic_positions;
+  int has_genomic_positions, needs_choice;
   ndb_site_t *sites;
+  double (*intervals)[2];
   float *observed_xyz;
   size_t frame_capacity;
   double scale;
@@ -58,6 +60,9 @@ typedef struct {
   int *from, *to;
 } handle_t;
 static void close_reader(void *ptr);
+#ifdef VMDCNDB_STREAM
+static void queue_trajectory_choice(const char *path);
+#endif
 static int error(const char *message) { fprintf(stderr,"%s: %s\n",CNDB_READER_NAME,message);return -1; }
 static int digits(const char *s) {
   if(!s || !*s)return 0;
@@ -134,7 +139,8 @@ static herr_t index_frame(hid_t group, const char *name, const H5L_info_t *link,
   if (h->group >= 0) {
     H5Gclose(spatial);
     H5Gclose(candidate);
-    return error("Select a trajectory with VMDCNDB_TRAJECTORY when multiple groups exist");
+    h->needs_choice = 1;
+    return error("Multiple trajectories. Choose one in CNDB Trajectory or set VMDCNDB_TRAJECTORY");
   }
   h->group = candidate;
   h->spatial = spatial;
@@ -200,7 +206,8 @@ static int read_types(handle_t *h) {
  done:
   if(s>=0)H5Sclose(s);if(t>=0)H5Tclose(t);H5Dclose(d);return status;
 }
-/* VMD exposes the start and end of each bin as its beta and occupancy. */
+/* VMD's beta and occupancy fields are floats. Keep the original intervals
+ * for genomic tracks, as float32 loses single-base resolution above 2^24. */
 static int read_genomic_positions(handle_t *h) {
   htri_t present = H5Lexists(h->group, "genomic_position", H5P_DEFAULT);
   if (present == 0) return 0;
@@ -211,7 +218,8 @@ static int read_genomic_positions(handle_t *h) {
   hid_t datatype = H5Dget_type(dataset);
   H5T_class_t kind = datatype >= 0 ? H5Tget_class(datatype) : H5T_NO_CLASS;
   hsize_t dims[2];
-  float (*positions)[2] = NULL;
+  double (*positions)[2] = NULL;
+  int exact = 1;
   int result = -1;
 
   if (shape(dataset, 2, dims) < 0 || dims[0] != (hsize_t)h->n || dims[1] != 2 ||
@@ -221,17 +229,27 @@ static int read_genomic_positions(handle_t *h) {
   }
   positions = calloc((size_t)h->n, sizeof(*positions));
   if (!positions ||
-      H5Dread(dataset, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, positions) < 0) {
+      H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, positions) < 0) {
     error("Cannot read genomic_position values");
     goto done;
   }
   for (int i = 0; i < h->n; i++) {
-    if (!isfinite(positions[i][0]) || !isfinite(positions[i][1])) {
-      error("genomic_position contains a non-finite value");
+    double start = positions[i][0], end = positions[i][1];
+    if (!isfinite(start) || !isfinite(end) || fabs(start) > FLT_MAX || fabs(end) > FLT_MAX) {
+      error("genomic_position is not representable as finite VMD atom fields");
       goto done;
     }
-    h->atoms[i].bfactor = positions[i][0];
-    h->atoms[i].occupancy = positions[i][1];
+    h->atoms[i].bfactor = (float)start;
+    h->atoms[i].occupancy = (float)end;
+    /* Above 2^53-1, conversion from integer HDF5 data may have rounded.
+     * An unavailable mapping should not prevent ordinary structure viewing. */
+    if (start < 0 || end < 0 || (start == 0 && end == 0) ||
+        start >= 0x1p53 || end >= 0x1p53 || trunc(start) != start || trunc(end) != end)
+      exact = 0;
+  }
+  if (exact) {
+    h->intervals = positions;
+    positions = NULL;
   }
   h->has_genomic_positions = 1;
   result = 0;
@@ -274,6 +292,7 @@ static int select_observed_frame(handle_t *h, const char *key) {
     if (kept != i) {
       memcpy(h->observed_xyz + (size_t)kept * 3, xyz, 3 * sizeof(float));
       h->atoms[kept] = h->atoms[i];
+      if (h->intervals) memcpy(h->intervals[kept], h->intervals[i], sizeof(*h->intervals));
     }
     kept++;
   }
@@ -301,8 +320,10 @@ static int open_groups(handle_t *h, const char *want) {
      * requires an explicit choice even if it has only one nested group. */
     int n = collect(h, h->file, 1);
     if (n < 0) return -1;
-    if (n && h->group >= 0)
+    if (n && h->group >= 0) {
+      h->needs_choice = 1;
       return error("Set VMDCNDB_TRAJECTORY to / or a named trajectory group");
+    }
     if (n) return open_groups(h, "/");
     if (h->group < 0) return error("No CNDB frames or trajectory groups found");
   }
@@ -338,6 +359,7 @@ static int open_url(handle_t *h, const char *path, const char *choice) {
   if (catalog && (!choice || !*choice)) {
     choice = NULL;
     if (cndb_catalog_names(catalog, single_group, &choice) < 0 || !choice) {
+      if (choice) h->needs_choice = 1;
       cndb_catalog_free(catalog);
       return error("Choose a replica and chromosome in CNDB Trajectory or set VMDCNDB_TRAJECTORY");
     }
@@ -522,6 +544,9 @@ static void *open_reader(const char *path,const char *type,int *n) {
   H5E_auto2_t old;void *client;H5Eget_auto2(H5E_DEFAULT,&old,&client);H5Eset_auto2(H5E_DEFAULT,NULL,NULL);
   int rc = (remote || H5Fis_hdf5(path) > 0) ? open_hdf(h, path, remote) : open_text(h, path);
   H5Eset_auto2(H5E_DEFAULT,old,client);
+#ifdef VMDCNDB_STREAM
+  if (rc && h->needs_choice) queue_trajectory_choice(path);
+#endif
   if(rc || bonds(h))goto fail;
   *n=h->n;return h;
  fail:
@@ -570,6 +595,7 @@ static void close_reader(void *p) {
   handle_t *h=p;if(!h)return;
   for(int i=0;i<h->nf;i++)free(h->frames[i].key);free(h->frames);
   free(h->atoms);free(h->from);free(h->to);free(h->sites);free(h->observed_xyz);
+  free(h->intervals);
   if(h->text)fclose(h->text);
   if(h->spatial>=0)H5Gclose(h->spatial);if(h->group>=0)H5Gclose(h->group);if(h->file>=0)H5Fclose(h->file);free(h);
 }

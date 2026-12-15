@@ -1,0 +1,156 @@
+"""Drive VMD Main's animation commands against both streamed and resident data."""
+import os
+import subprocess
+
+import h5py
+import numpy as np
+import pytest
+
+from test_native_range import launcher
+
+
+PLAYBACK = r"""
+proc pump {{ms 30}} {
+    display update ui
+    after $ms {set ::tick 1}
+    vwait ::tick
+    update
+}
+proc awaitState {condition} {
+    set deadline [expr {[clock milliseconds] + 4000}]
+    while {![uplevel 1 [list expr $condition]]} {
+        if {[clock milliseconds] > $deadline} {
+            error "Timeout for $condition (position=$::cndb::panel::position, playing=$::cndb::panel::playing)"
+        }
+        pump
+    }
+}
+proc verifyStream {m position} {
+    set stats [::cndb::stats $m]
+    set site [atomselect $m {index 0}]
+    set x [lindex [$site get x] 0]
+    $site delete
+    if {[molinfo $m get numframes] != 1 || [dict get $stats position] != $position ||
+        $::cndb::panel::position != $position || $x != $position} {
+        error "Expected one resident frame at position $position, got x=$x and $stats"
+    }
+}
+proc pauseStream {m} {
+    animate pause
+    awaitState {!$::cndb::panel::playing}
+    set paused $::cndb::panel::position
+    pump 300
+    verifyStream $m $paused
+    if {[info exists ::cndb::rgb::moving($m)] || ![info exists ::cndb::rgb::handles($m)]} {
+        error "Pause did not restore the RGB curve"
+    }
+}
+after 300 {
+    set result [open playback-result.txt w]
+    if {[catch {
+        menu cndb_stream on
+        update
+        set b .cndb_stream.body
+        set ::cndb::panel::source $env(CNDB)
+        $b.inspect invoke
+        set m $::cndb::panel::molecule
+        verifyStream $m 0
+        set track [dict create levels {0 2 6 9} signals {0 4 6 7} label Test chr chr1 nonzero 3]
+        ::cndb::tracks::overlay $m $track
+        animate forward
+        awaitState {$::cndb::panel::playing && $::cndb::panel::position >= 2}
+        if {[llength $::cndb::rgb::markers($m)] != 3} {error "Missing playback markers"}
+        pauseStream $m
+        animate goto end
+        awaitState {$::cndb::panel::position == 19}
+        verifyStream $m 19
+        animate reverse
+        awaitState {$::cndb::panel::playing && $::cndb::panel::position <= 17}
+        pauseStream $m
+        animate goto start
+        awaitState {$::cndb::panel::position == 0}
+        verifyStream $m 0
+        animate next
+        awaitState {$::cndb::panel::position == 1}
+        verifyStream $m 1
+        animate prev
+        awaitState {$::cndb::panel::position == 0}
+        verifyStream $m 0
+
+        # A different top molecule owns the controls until we return to CNDB.
+        set other [mol new $env(XYZ) waitfor all]
+        animate goto end
+        awaitState {[molinfo $other get frame] == 3}
+        pump 200
+        verifyStream $m 0
+        animate goto start
+        awaitState {[molinfo $other get frame] == 0}
+        animate forward
+        pump 250
+        animate pause
+        pump
+        verifyStream $m 0
+        mol delete $other
+        mol top $m
+        animate next
+        awaitState {$::cndb::panel::position == 1}
+        verifyStream $m 1
+
+        # Ordinary File > New Molecule playback must not double-step.
+        $b.release invoke
+        mol delete $m
+        set resident [mol new $env(CNDB) waitfor all]
+        awaitState {$::cndb::panel::molecule == $resident && $::cndb::panel::resident}
+        animate goto start
+        awaitState {[molinfo $resident get frame] == 0 && $::cndb::panel::position == 0}
+        ::cndb::tracks::overlay $resident $track
+        animate next
+        awaitState {[molinfo $resident get frame] == 1 && $::cndb::panel::position == 1}
+        pump 200
+        if {[molinfo $resident get {numframes frame}] ne "20 1" || $::cndb::panel::playing} {
+            error "Resident trajectory intercepted by the streaming controls"
+        }
+        for {set i 2} {$i < 14} {incr i} {
+            molinfo $resident set frame $i
+            pump 40
+            if {![info exists ::cndb::rgb::moving($resident)] ||
+                [info exists ::cndb::rgb::handles($resident)]} {error "Redrew RGB mid-animation"}
+        }
+        awaitState {![info exists ::cndb::rgb::moving($resident)]}
+        if {![info exists ::cndb::rgb::handles($resident)] || [mol showrep $resident 0]} {
+            error "Native playback left a stale preview"
+        }
+        puts $result PLAYBACK_PASS
+    } reason]} {puts $result "PLAYBACK_ERROR $reason $::errorInfo"}
+    close $result
+    quit
+}
+"""
+
+
+@pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
+def test_vmd_main_playback(tmp_path, launcher):
+    path = tmp_path / "movie.cndb"
+    with h5py.File(path, "w") as hdf:
+        hdf["types"] = np.array(["A1", "A2", "B1", "B2"], dtype="S2")
+        for frame in range(20):
+            hdf[str(frame + 1)] = np.arange(12, dtype="f4").reshape(4, 3) + frame
+    other = tmp_path / "resident.xyz"
+    other.write_text("".join(f"1\nFrame {i}\nC {i} 0 0\n" for i in range(4)))
+    script = tmp_path / "playback.tcl"
+    script.write_text(PLAYBACK)
+    env = dict(HOME=str(tmp_path), PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+               CNDB=str(path), XYZ=str(other))
+    log = tmp_path / "vmd.log"
+    with log.open("w") as out, subprocess.Popen(
+        [str(launcher), "-e", str(script)], cwd=tmp_path, env=env,
+        stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            code = process.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+    status = tmp_path / "playback-result.txt"
+    assert code == 0 and status.exists(), log.read_text()
+    assert status.read_text().strip() == "PLAYBACK_PASS", status.read_text()

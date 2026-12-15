@@ -16,6 +16,8 @@ if {[catch {
     set palette [lmap name [colorinfo colors] {colorinfo rgb $name}]
     set m [mol new $env(CHROM) waitfor all]
     display update ui
+    ::cndb::appearance $m -style Beads -color Subtypes
+    ::cndb::paint $m B4 blue3
     mol off $other
     axes location off
     color Display Background white

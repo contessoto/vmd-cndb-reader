@@ -13,13 +13,18 @@ PANEL_TEST = r"""
 after 300 {
 set resultFile [open panel-result.txt w]
 if {[catch {
-    menu cndb_stream on
+    menu cndb_quick on
     update
     set b .cndb_stream.body
     if {![winfo ismapped $b]} {error "Panel did not appear"}
-    set ::cndb::panel::source $env(TEST_INPUT)
-    $b.inspect invoke
+    # The molfile interface cannot pick a group. The native reader queues
+    # the chooser after returning instead of opening an arbitrary trajectory.
+    if {![catch {mol new $env(TEST_INPUT) waitfor all}]} {error "Implicit trajectory selection"}
+    display update ui
     update
+    if {$::cndb::panel::source ne $env(TEST_INPUT) || [llength [molinfo list]]} {
+        error "Missing selector or spurious molecule"
+    }
     if {[$b.pair.rep cget -values] ne "replica2 replica10"} {error "Wrong replica list"}
     if {[$b.pair.chr cget -values] ne "chr1 chr21"} {error "Wrong initial chromosomes"}
     $b.pair.chr current 1
@@ -34,7 +39,88 @@ if {[catch {
     $b.open invoke
     set m $::cndb::panel::molecule
     if {[dict get [::cndb::stats $m] total] != 7} {error "Wrong molecule"}
+    $b.title.tracks invoke
+    update
+    if {![winfo ismapped $b.tracks] || [winfo ismapped $b.pair] ||
+        [$b.tracks.local.chr get] ne "chr7"} {error "Incorrect track context"}
+    set atoms [atomselect $m all]
+    set before [$atoms get {type user user2 beta occupancy}]
+    set ::cndb::tracks::format bedGraph
+    ::cndb::tracks::load [file join [pwd] signal.bedGraph]
+    update
+    if {$::cndb::panel::colorMode ne "Track" ||
+        [dict get $::cndb::tracks::active($m) levels] ne {5 0 0 0 0 0 9}} {
+        error "Unexpected signal $::cndb::panel::status"
+    }
+    ::cndb::tracks::hover $b.tracks.strip 0
+    if {![string match "*1–10 bp*Rank 5/9" $::cndb::tracks::summary]} {error "Signal tooltip"}
+    set range $b.tracks.range
+    if {![winfo ismapped $range] || [$range.mode get] ne "Rank" || [$range.max get] != 9} {
+        error "Missing NDB range"
+    }
+    $b.legend.low.menu invoke 1
+    $b.legend.high.menu invoke 1
+    $range.mode set Signal
+    event generate $range.mode <<ComboboxSelected>>
+    update
+    if {[$range.max get] != 3} {error "Signal auto range"}
+    $range.max delete 0 end
+    $range.max insert 0 4
+    $range.apply invoke
+    set chosen [dict get $::cndb::tracks::active($m) ramp]
+    if {[dict get $chosen low] ne "#f3f4f6" || [dict get $chosen high] ne "#174d9f" ||
+        [dict get $chosen mode] ne "Signal" || [dict get $chosen max] != 4 ||
+        [dict get $::cndb::tracks::active($m) bands] ne {16 0 0 0 0 0 23}} {
+        error "Unexpected linear colors $chosen"
+    }
+    $range.min delete 0 end
+    $range.min insert 0 9
+    $range.apply invoke
+    if {[dict get $::cndb::tracks::active($m) ramp] ne $chosen} {error "Invalid range applied"}
+    $range.auto invoke
+    if {[$range.min get] != 0 || [$range.max get] != 3} {error "Auto did not reset limits"}
+    set chosen [dict get $::cndb::tracks::active($m) ramp]
+    $b.views.a invoke
+    $b.nav.next invoke
+    if {$::cndb::panel::visible ne "2 sites shown" ||
+        [molinfo $m get numreps] != 1 || ![info exists ::cndb::rgb::handles($m)]} {error "Track lost on missing data"}
+    $b.nav.previous invoke
+    $b.views.all invoke
+    $b.colors.ab invoke
+    if {[info exists ::cndb::tracks::active($m)]} {error "Track not hidden"}
+    $b.colors.track invoke
+    $b.style.beads invoke
+    if {[dict get $::cndb::tracks::active($m) ramp] ne $chosen} {error "Lost track colors"}
+    if {$::cndb::panel::colorMode ne "Track" || [molinfo $m get numreps] != 1 || ![info exists ::cndb::rgb::handles($m)] ||
+        [$atoms get {type user user2 beta occupancy}] ne $before} {error "Track affected atom fields"}
+    $atoms delete
+    $b.legend.clear invoke
+    if {$::cndb::panel::colorMode ne "AB" || [$b.colors.track instate !disabled]} {
+        error "Track did not restore previous color"
+    }
+    $b.colors.reset invoke
+    $b.title.source invoke
+    update
+    if {![winfo ismapped $b.pair] || [winfo ismapped $b.groups]} {error "Source view lost"}
     if {[catch {::cndb::compartment $m invalid}] == 0} {error "Invalid view accepted"}
+    if {[colorinfo scale method] ne "CET_R2" || [colorinfo category Display Background] ne "white" ||
+        [display get projection] ne "Orthographic"} {error "Unexpected initial scene"}
+    $b.colors.ab invoke
+    $b.legend.row0.cA.menu invoke 3
+    if {[dict get [::cndb::appearance $m] palette A] ne "orange"} {error "A color not applied"}
+    $b.colors.subtypes invoke
+    $b.legend.row0.cA1.menu invoke 7
+    if {[dict get [::cndb::appearance $m] palette A1] ne "green"} {error "A1 color not applied"}
+    $b.style.width set 1.5
+    event generate $b.style.width <<ComboboxSelected>>
+    $b.style.surface set Glossy
+    event generate $b.style.surface <<ComboboxSelected>>
+    update
+    if {[dict get [::cndb::appearance $m] width] != 1.5 ||
+        [molinfo $m get {{material 0}}] ne "Glossy"} {error "Style controls failed"}
+    $b.colors.reset invoke
+    if {[molinfo $m get {{color 0} {material 0}}] ne "Index AOChalky"} {error "Reset failed"}
+    $b.style.beads invoke
     axes location off
     display update on
     display update ui
@@ -84,8 +170,7 @@ if {[catch {
     set ::cndb::panel::source $env(TEST_ROOT)
     $b.inspect invoke
     update
-    if {[winfo ismapped $b.pair] || ![winfo ismapped $b.groups]} {error "Root selector failed"}
-    $b.open invoke
+    if {[winfo ismapped $b.pair] || [winfo ismapped $b.groups]} {error "Unneeded group selector"}
     set next $::cndb::panel::molecule
     if {[dict get [::cndb::stats $next] total] != 4 || $m ni [molinfo list]} {
         error "Previous snapshot lost or wrong root trajectory"
@@ -101,11 +186,13 @@ quit
 
 @pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
 def test_native_vmd_menu_and_paired_selection(tmp_path, launcher):
-    path = tmp_path / "groups.cndb"
+    path = tmp_path / "groups [literal].cndb"
     root = tmp_path / "single.cndb"
+    (tmp_path / "signal.bedGraph").write_text("chr7\t0\t1\t2\nchr7\t68\t70\t3\nchr1\t0\t70\t7\n")
     with h5py.File(path, "w") as hdf:
         for name, n in [("replica2_chr21", 5), ("replica2_chr1", 6), ("replica10_chr7", 7)]:
             spatial = hdf.create_group(f"{name}/spatial_position")
+            hdf[name]["genomic_position"] = [[10*i+1, 10*i+10] for i in range(n)]
             hdf[name]["types"] = np.array(["A1", "A2", "A", "B", "B1", "B4", "NA"][:n], dtype="S2")
             coords = np.arange(3*n, dtype="f4").reshape(n, 3)
             spatial["1"] = coords

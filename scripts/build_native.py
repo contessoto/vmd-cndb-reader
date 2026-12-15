@@ -4,6 +4,7 @@ The compiler uses HDF5 headers at build time. The reader uses the HDF5
 library supplied in the VMD application at runtime.
 """
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 VMD_DIR = Path("Contents/vmd2b1")
@@ -73,8 +75,14 @@ def install_reader(binary, app):
 
 
 def embed_controls(directory):
-    scripts = ["cndb_native.tcl", "cndb_colors.tcl", "cndb_panel.tcl"]
+    scripts = ["cndb_native.tcl", "cndb_colors.tcl", "cndb_display.tcl",
+               "cndb_render.tcl", "cndb_movie.tcl", "cndb_gradient.tcl", "cndb_tracks.tcl", "cndb_rgb.tcl",
+               "cndb_tools.tcl", "cndb_panel.tcl"]
     source = "\n".join((ROOT / "tcl" / name).read_text() for name in scripts)
+    catalog = (ROOT / "data" / "encode-tracks.tsv").read_bytes()
+    encoded = base64.encodebytes(zlib.compress(catalog, 9)).decode("ascii")
+    source += "\nset ::cndb::tracks::catalog [encoding convertfrom utf-8 " \
+              "[zlib decompress [binary decode base64 {\n" + encoded + "}]]]\n"
     # Tcl_EvalEx accepts UTF-8. Split into C literals at line boundaries.
     literals = [json.dumps(line, ensure_ascii=False) for line in source.splitlines(keepends=True)]
     (directory / "cndb_controls.h").write_text(

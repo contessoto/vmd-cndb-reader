@@ -1,21 +1,112 @@
 # CNDB and NDB reader for VMD 2
 
 This repository proposes an update to the `cndb` reader bundled with
-[VMD](https://www.ks.uiuc.edu/Research/vmd/). Version 0.5 combines the
+[VMD](https://www.ks.uiuc.edu/Research/vmd/). The 0.10 preview combines the
 molfile reader and trajectory controls in one `cndbplugin.so`. Once VMD
 ships the integrated build, users need no separate installation, startup
 script or Python environment.
 
 ## View a chromosome
 
-1. Open **Extensions → Visualization → CNDB Trajectory**. Browse for a local
-   CNDB or text NDB file, or paste a direct CNDB URL from NDB or ENCODE.
-2. Click **Inspect**, select a replica and chromosome when available, then
-   click **Open**.
-3. Use **All**, **A**, **B** or **Other** to change the visible compartments.
-   Move the slider or press **Play** to replace the single frame held in VMD.
-4. Choose **Keep snapshot** before opening a second trajectory to leave the
-   first molecule on screen.
+For local, single-trajectory CNDB or text NDB files, use **File → New Molecule**
+as usual. The panel attaches to the molecule that VMD loads. Its frame controls
+stay synchronized with the main window. **Detach** leaves all frames in VMD.
+
+For streaming, click **CNDB** in the main menu bar or open **Plugins →
+Visualization → CNDB Trajectory**. Choose **Examples** to try ENCODE or NDB,
+browse for a file, or paste a direct CNDB URL and press Return. If there are
+multiple trajectories, choose a replica and chromosome and click **Open**.
+Use **Keep frame** before replacing a stream to keep its current frame.
+When the active stream is the top molecule, VMD Main's play, reverse, pause,
+step and endpoint commands control it. Use the CNDB slider for random access.
+The main timeline counts the one frame held in memory.
+Opening a multi-trajectory file through the standard molfile dialog can
+produce a VMD read warning before the panel opens to ask for a selection.
+
+The default is **NewTube** with **AOChalky** material and **Index** coloring.
+For a continuous chromosome the reader sets the CA backbone on that molecule
+and uses VMD 2.0b1's CustomNewTube with a cubic B-spline. The smoothed
+centerline can pass beside individual sites. Atom positions stay unchanged.
+**Tube** retains the older cylinder rendering for index and type colors.
+The width follows the median local bond spacing. If a chain breaks or sites
+are missing, the reader switches to bond-following spheres to avoid false
+connections. **Beads** provides a separate bead-and-bond view.
+
+Use **Color by** to switch between Index, A/B or individual subtypes. Click
+the swatches to change compartment colors for this molecule. **Show**
+filters sites independently of the color mode. **Fit** resets the camera.
+In an otherwise empty VMD scene, the panel sets a white orthographic view
+and uses the CET_R2 index gradient when the initial display uses the VMD
+defaults. Changing the continuous color scale affects the entire VMD scene.
+
+## Map an epigenomic track
+
+Choose **Examples → ENCODE · A673 chr1**, then **Tracks**. Select the target
+and file accession and click **Load ChIP-seq**. The embedded NDB catalog
+matches the ENCODE model to its input files and assembly. Only the selected
+peak file is fetched. To refresh the catalog before building, run
+`python3 scripts/encode_catalog.py /path/to/encode-physical-models.json`.
+
+**Local track** accepts scored BED (column 7 for ENCODE peaks, otherwise
+column 5) and bedGraph (column 4), plain or gzip. Check the genome assembly
+and chromosome before loading. A model must supply actual genomic intervals
+for one chromosome. The reader maps zero-based, half-open BED intervals to
+inclusive model intervals, independently of VMD's floating-point fields.
+
+Each site receives the maximum positive overlapping signal. Hover over the
+strip to inspect the strongest site in each column. The strip, molecule and
+exports use the same sequential colors. Choose **Low** and **High** below
+**Color by** to set the endpoints, including custom colors.
+
+- **Rank** starts with NDB's white-to-green palette. Zero denotes no positive
+  signal. Levels 1–9 rank positive sites within the track and chromosome,
+  with ties sharing a rank. These ranks are relative to this sample.
+- **Signal** maps the peak value linearly between **Min** and **Max**, like
+  B-factor coloring. It uses 32 shades and preserves the original peak and
+  genomic coordinates. Enter the limits and click **Apply** or press Return.
+  Values outside the limits use the endpoint colors. **Auto** resets the
+  range to 0–9 for Rank or zero to the largest positive peak for Signal.
+
+Switch between **Track**, **A/B**, **Subtypes** and **Index** without
+downloading again. **Clear track** restores the previous coloring.
+Tracks use RGB graphics attached to that molecule. They never edit VMD's
+shared color table, scalar ranges of other molecules, or atom fields.
+NewTube uses one managed representation per chromosome. In Track, A/B and
+Subtypes modes its backbone is hidden during the live RGB preview. Use
+the CNDB controls to change that preview. The older Tube and Beads modes
+can use one selection per type and a separate bond representation.
+
+## Export a figure or movie
+
+**Snapshot → Save PNG** renders the entire visible VMD scene with bundled
+Tachyon Full Shade. The defaults are 1000 × 1000 pixels, Auto Skylight 1.3
+and 12 antialiasing samples. Enter a different size or quality directly
+in the panel. The camera and VMD display dimensions stay unchanged.
+For a complete NewTube backbone the panel exports the native mesh and
+assigns its vertex colors in the temporary Tachyon file. VMD's own direct
+render command exports the interactive geometry. With filtered or missing
+sites the panel keeps the same gap-safe geometry as the preview.
+
+**Movie** shares these settings. Enter the first and last positions
+(zero-based, inclusive), step and frames per second. **Export frames**
+creates a new folder containing the PNG sequence. **Also MP4** is available
+when FFmpeg with H.264 support is present. Keep the view fixed while
+rendering. **Cancel** preserves completed images. The reader returns to
+the original frame when export ends.
+
+During **Play** the panel reuses signal markers on a pale backbone. Their
+cross-sectional area above the backbone increases with Rank or Signal
+between the selected limits. The markers use a color from VMD's current
+palette close to the high endpoint. Filtered and broken chains use individual sites.
+**Pause** restores the precise RGB gradient. Native VMD playback of
+resident frames returns to the full gradient after 350 ms of inactivity.
+The snapshot and movie controls restore the full gradient before export.
+
+This avoids repeated calls to the VMD 2.0b1 Tcl spheretube command, which
+retains temporary arrays. Individual full-color redraws, including manual
+seeks, can still increase memory use on that build. Movie export of a
+complete NewTube chain uses the mesh directly. The viewport can temporarily
+show Index colors while the exported frames use the selected colors.
 
 Try [ENCODE file ENCFF161DID](https://www.encodeproject.org/files/ENCFF161DID/)
 in the panel using the URL below, or run this example in the VMD Tk Console

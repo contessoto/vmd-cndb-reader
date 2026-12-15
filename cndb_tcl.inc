@@ -16,7 +16,43 @@ typedef struct {
 typedef struct {
   source_t *last;
   unsigned long serial;
+  Tcl_Interp *gui;
+  char *pending_path;
 } interpreter_t;
+
+/* Only a molfile open on the GUI's own thread may raise the selector.
+ * The file callback must return before running any Tcl or opening a second
+ * reader. A text-mode load still requires an explicit group name. */
+static _Thread_local interpreter_t *panel_state;
+
+static void show_trajectory_choice(ClientData data) {
+  interpreter_t *state = data;
+  Tcl_Interp *interp = state->gui;
+  Tcl_Obj *args[] = {Tcl_NewStringObj("::cndb::panel::chooseTrajectory", -1),
+                    Tcl_NewStringObj(state->pending_path, -1)};
+  free(state->pending_path);
+  state->pending_path = NULL;
+  Tcl_Preserve(interp);
+  Tcl_InterpState saved = Tcl_SaveInterpState(interp, TCL_OK);
+  Tcl_IncrRefCount(args[0]);
+  Tcl_IncrRefCount(args[1]);
+  if (Tcl_EvalObjv(interp, 2, args, TCL_EVAL_GLOBAL) != TCL_OK)
+    fprintf(stderr, "cndb: cannot open trajectory selector: %s\n", Tcl_GetStringResult(interp));
+  Tcl_DecrRefCount(args[1]);
+  Tcl_DecrRefCount(args[0]);
+  Tcl_RestoreInterpState(interp, saved);
+  Tcl_Release(interp);
+}
+
+static void queue_trajectory_choice(const char *path) {
+  if (!panel_state) return;
+  char *copy = strdup(path);
+  if (!copy) return;
+  if (!panel_state->pending_path)
+    Tcl_DoWhenIdle(show_trajectory_choice, panel_state);
+  free(panel_state->pending_path);
+  panel_state->pending_path = copy;
+}
 
 typedef struct {
   handle_t *reader;
@@ -40,6 +76,11 @@ static void source_release(source_t *src) {
 
 static void release_interpreter(ClientData data, Tcl_Interp *interp) {
   interpreter_t *state = data;
+  if (panel_state == state) panel_state = NULL;
+  if (state->pending_path) {
+    Tcl_CancelIdleCall(show_trajectory_choice, state);
+    free(state->pending_path);
+  }
   source_release(state->last);
   free(state);
 }
@@ -130,9 +171,24 @@ static void put_value(Tcl_Obj *dict, const char *name, Tcl_Obj *value) {
   Tcl_DictObjPut(NULL, dict, Tcl_NewStringObj(name, -1), value);
 }
 
+#include "cndb_tracks.inc"
+#include "cndb_curve.inc"
+#include "cndb_peaks_fetch.inc"
+
 static Tcl_Obj *structure_dict(handle_t *h) {
   Tcl_Obj *result = Tcl_NewDictObj();
   Tcl_Obj *rows = Tcl_NewListObj(0, NULL);
+  Tcl_Obj *genomic = Tcl_NewListObj(0, NULL);
+  int exact = h->intervals != NULL || h->sites != NULL;
+  /* Keep the list aligned with the atom indices or return an empty list.
+   * Text NDB can have placeholder genomic offsets in otherwise valid rows. */
+  for (int i = 0; h->sites && i < h->n; i++) {
+    const ndb_site_t *site = h->sites + i;
+    if (site->start < 0 || site->end < 0 || (!site->start && !site->end)) {
+      exact = 0;
+      break;
+    }
+  }
   for (int i = 0; i < h->n; i++) {
     molfile_atom_t *a = h->atoms + i;
     Tcl_Obj *values[] = {Tcl_NewStringObj(a->type, -1), Tcl_NewIntObj(a->resid),
@@ -140,8 +196,15 @@ static Tcl_Obj *structure_dict(handle_t *h) {
                          Tcl_NewDoubleObj(a->bfactor),
                          Tcl_NewDoubleObj(h->has_genomic_positions ? a->occupancy : 1)};
     Tcl_ListObjAppendElement(NULL, rows, Tcl_NewListObj(6, values));
+    if (exact) {
+      Tcl_WideInt start = h->sites ? h->sites[i].start : (Tcl_WideInt)h->intervals[i][0];
+      Tcl_WideInt end = h->sites ? h->sites[i].end : (Tcl_WideInt)h->intervals[i][1];
+      Tcl_Obj *pair[] = {Tcl_NewWideIntObj(start), Tcl_NewWideIntObj(end)};
+      Tcl_ListObjAppendElement(NULL, genomic, Tcl_NewListObj(2, pair));
+    }
   }
   put_value(result, "sites", rows);
+  put_value(result, "genomic", genomic);
   put_value(result, "total", Tcl_NewIntObj(h->n));
   put_value(result, "frames", Tcl_NewIntObj(h->nf));
   return result;
@@ -340,7 +403,14 @@ VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
   if (!state) return TCL_ERROR;
   Tcl_SetAssocData(interp, "cndb.stream", release_interpreter, state);
   Tcl_CreateObjCommand(interp, "::cndb::_source", source_cmd, state, NULL);
+  Tcl_CreateObjCommand(interp, "::cndb::_track", track_cmd, NULL, NULL);
+  Tcl_CreateObjCommand(interp, "::cndb::_curve", curve_cmd, NULL, NULL);
+  Tcl_CreateObjCommand(interp, "::cndb::_peakdata", peakdata_cmd, NULL, NULL);
   if (Tcl_EvalEx(interp, cndb_controls, -1, TCL_EVAL_GLOBAL) != TCL_OK)
     return TCL_ERROR;
-  return Tcl_PkgProvide(interp, "cndb_native", "0.5");
+  if (Tcl_GetVar(interp, "tk_version", TCL_GLOBAL_ONLY)) {
+    state->gui = interp;
+    panel_state = state;
+  }
+  return Tcl_PkgProvide(interp, "cndb_native", "0.10");
 }

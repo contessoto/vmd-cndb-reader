@@ -31,7 +31,9 @@ proc ::cndb::open {path args} {
             $sel delete
         }
         set streams($m) $reader
-        set infoByMol($m) [dict remove $structure sites]
+        set infoByMol($m) [dict remove $structure sites genomic]
+        set ::cndb::tracks::origin($m) [list $path [lindex $args 1]]
+        set ::cndb::tracks::positions($m) [dict get $structure genomic]
         frame $m 0
         mol reanalyze $m
         colorize $m {user > 0.5}
@@ -52,6 +54,10 @@ proc ::cndb::frame {m pos} {
     if {![info exists streams($m)] || $m ni [molinfo list]} {error "CNDB session is closed"}
     # Validate and fetch the entire requested frame before editing the view.
     set data [$streams($m) frame $pos]
+    set total [dict get $infoByMol($m) total]
+    set complete [expr {[dict get $data observed] == $total}]
+    set redraw [expr {[dict exists $infoByMol($m) observed] &&
+                     $complete != ([dict get $infoByMol($m) observed] == $total)}]
     set sel [atomselect $m all]
     try {
         $sel set {x y z user} [dict get $data values]
@@ -65,9 +71,15 @@ proc ::cndb::frame {m pos} {
     # An empty first frame has no bounding box or backbone length. Fit once,
     # as soon as there are measurements, then preserve the user's camera.
     if {[dict get $data observed] > 0 && ![dict exists $infoByMol($m) fitted]} {
-        if {[info exists ::cndb::managed($m)]} {colorize $m {user > 0.5}}
-        display resetview
+        set redraw 1
+        if {[llength [molinfo list]] == 1} {display resetview}
         dict set infoByMol($m) fitted 1
+    }
+    # Only cross the Tube/CPK boundary when the presence of gaps changes.
+    if {$redraw && [info exists ::cndb::managed($m)]} {
+        colorize $m {user > 0.5}
+    } else {
+        ::cndb::rgb::paint $m
     }
     display update
     return [dict get $data frame_id]

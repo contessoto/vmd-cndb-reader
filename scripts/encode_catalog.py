@@ -14,7 +14,7 @@ import re
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "data" / "encode-tracks.tsv"
 S3 = re.compile(
     r"https://encode-public\.s3\.amazonaws\.com/[0-9]{4}/[0-9]{2}/[0-9]{2}/"
-    r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/(ENCFF[0-9]{3}[A-Z]{3})\.(cndb|bed\.gz)"
+    r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/(ENCFF[0-9]{3}[A-Z]{3})\.(cndb|bed\.gz|bigWig)"
 )
 
 

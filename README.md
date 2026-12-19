@@ -26,9 +26,11 @@ produce a VMD read warning before the panel opens to ask for a selection.
 In **Source → ENCODE**, browse the bundled catalog or search by sample,
 sample and assembly (e.g. `A673_GRCh38`), file (`ENCFF837YND`) or ENCSR ID.
 Select a match and click **Load model**, then choose a replica and chromosome
-and click **Open**. Searching is offline. The catalog lists deposited models
-even when a source file has unreadable metadata, as observed for Calu3
-(`ENCFF577IVZ`).
+and click **Open**. Searching is offline. For the incomplete Calu3 deposit
+(`ENCFF577IVZ`), the HTTP reader recognizes the exact archived object and
+corrects two HDF5 offsets in memory. Only seven sampled trajectories are
+listed (replica 2 for chr1 and replica 1 for chr2–7). The source is unchanged.
+Each requested frame must still be readable. Missing groups are not inferred.
 
 The **Style** menu groups the reader's geometry, width and material controls.
 The default is **NewTube** with **AOChalky** material and **Index** coloring.
@@ -49,11 +51,23 @@ defaults. Changing the continuous color scale affects the entire VMD scene.
 
 ## Map an epigenomic track
 
-Choose **Examples → ENCODE · A673 chr1**, then **Tracks**. Select the target
-and file accession and click **Load ChIP-seq**. The embedded NDB catalog
-matches the ENCODE model to its input files and assembly. Only the selected
-peak file is fetched. To refresh the catalog before building, run
-`python3 scripts/encode_catalog.py /path/to/encode-physical-models.json`.
+Open K562 (`ENCFF026DPP`) and select **Tracks**. Choose an assay and a
+file, then **Load track**. The embedded catalog matches the model on opening.
+Only the selected track is fetched.
+
+- ChIP-seq lists peak files from the model inputs.
+- RNA-seq lists unique-read bigWig coverage by strand and biological replicate
+  from input experiments. The reader uses full-resolution, compressed bedGraph
+  sections and maps the maximum absolute coverage to each bead. This measures
+  coverage, not gene-level expression.
+- ATAC-seq lists replicated and IDR narrowPeak files with the same biosample
+  ontology ID and assembly. Check the ENCSR experiment for donor, treatment
+  and other conditions before interpreting an overlay.
+
+To refresh the bundled snapshot, run
+`python3 scripts/encode_catalog.py /path/to/encode-physical-models.json` and
+`python3 scripts/encode_signals.py /path/to/encode-physical-models.json exports/*.json > data/encode-signals.tsv`
+with ENCODE File search exports as described in the script, then rebuild.
 
 **Local track** accepts scored BED (column 7 for ENCODE peaks, otherwise
 column 5) and bedGraph (column 4), plain or gzip. Check the genome assembly

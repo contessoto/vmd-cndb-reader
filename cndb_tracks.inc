@@ -44,6 +44,28 @@ static int track_position(const char *s, Tcl_WideInt *out) {
   return 1;
 }
 
+static int track_overlap(Tcl_Interp *interp, track_map *map, Tcl_WideInt start,
+                         Tcl_WideInt end, double signal) {
+  map->matched = 1;
+  if (signal <= 0) return TCL_OK;
+
+  /* First possible overlap in BED's zero-based, half-open coordinates.
+   * The prefix maxima remain ordered even if intervals nest or repeat. */
+  int lo = 0, hi = map->count;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (map->bins[mid].prefix_end <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  for (int i = lo; i < map->count && map->bins[i].start < end; i++) {
+    if (++map->candidates > 100000000ULL)
+      return tcl_error(interp, "Too many candidate track overlaps");
+    int j = map->bins[i].index;
+    if (map->bins[i].end > start && signal > map->signals[j]) map->signals[j] = signal;
+  }
+  return TCL_OK;
+}
+
 static int track_row(Tcl_Interp *interp, track_map *map, char *line, int row) {
   line += strspn(line, " \t");
   if (!*line || *line == '#') return TCL_OK;
@@ -77,24 +99,7 @@ static int track_row(Tcl_Interp *interp, track_map *map, char *line, int row) {
   while (*tail == ' ') tail++;
   if (*tail) goto invalid;
   if (strcasecmp(track_chr(fields[0]), map->chromosome)) return TCL_OK;
-  map->matched = 1;
-  if (signal <= 0) return TCL_OK;
-
-  /* First possible overlap in BED's zero-based, half-open coordinates.
-   * The prefix maxima remain ordered even if intervals nest or repeat. */
-  int lo = 0, hi = map->count;
-  while (lo < hi) {
-    int mid = lo + (hi - lo) / 2;
-    if (map->bins[mid].prefix_end <= start) lo = mid + 1;
-    else hi = mid;
-  }
-  for (int i = lo; i < map->count && map->bins[i].start < end; i++) {
-    if (++map->candidates > 100000000ULL)
-      return tcl_error(interp, "Too many candidate track overlaps");
-    int j = map->bins[i].index;
-    if (map->bins[i].end > start && signal > map->signals[j]) map->signals[j] = signal;
-  }
-  return TCL_OK;
+  return track_overlap(interp, map, start, end, signal);
 invalid:
   Tcl_SetObjResult(interp, Tcl_ObjPrintf("Invalid %s data on line %d",
                                         map->bedgraph ? "bedGraph" : "BED peak", row));
@@ -167,6 +172,8 @@ static int track_result(Tcl_Interp *interp, const track_map *map) {
   return TCL_OK;
 }
 
+#include "cndb_bigwig.inc"
+
 static int track_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
   (void)data;
   if (objc != 5) {
@@ -176,7 +183,7 @@ static int track_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *con
   track_map map = {0};
   const char *format = Tcl_GetString(objv[4]);
   map.bedgraph = !strcmp(format, "bedgraph");
-  if (!map.bedgraph && strcmp(format, "peaks"))
+  if (!map.bedgraph && strcmp(format, "peaks") && strcmp(format, "bigwig"))
     return tcl_error(interp, "Choose peaks or bedgraph");
   map.chromosome = track_chr(Tcl_GetString(objv[2]));
   if (!*map.chromosome || strpbrk(map.chromosome, "\t\r\n "))
@@ -213,6 +220,10 @@ static int track_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *con
   }
 
   const char *path = Tcl_GetString(objv[1]);
+  if (!strcmp(format, "bigwig")) {
+    status = bw_track(interp, &map, objv[1]);
+    goto done;
+  }
   int fd = open(path, O_RDONLY | O_NONBLOCK);
   struct stat st;
   if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||

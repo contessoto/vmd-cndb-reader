@@ -11,4 +11,8 @@ int cndb_http_stats(hid_t file, unsigned long long *requests,
                     unsigned long long *bytes, unsigned long long *size);
 int cndb_http_read(hid_t file, unsigned long long offset, size_t length, void *data);
 
+int cndb_calu_recovery(hid_t file);
+void *cndb_signal_open(const char *url, unsigned long long size);
+int cndb_signal_read(void *handle, unsigned long long offset, size_t length, void *dest);
+void cndb_signal_close(void *handle);
 #endif

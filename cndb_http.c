@@ -29,6 +29,7 @@ typedef struct {
   H5FD_t base; /* HDF5 requires the public driver fields first. */
   CURL *curl;
   haddr_t eoa;
+  int calu;
   offset_t size, requests, bytes;
   char etag[512], modified[128];
   block_t cache[BLOCK_COUNT];
@@ -152,14 +153,14 @@ static int read_bytes(remote_t *file, offset_t offset, size_t size, void *dest) 
   unsigned char *out = dest;
   while (size) {
     offset_t start = offset - offset % BLOCK_SIZE;
-    block_t *victim = file->cache, *block = NULL;
+    block_t *victim = file->cache + file->calu, *block = NULL;
     for (size_t i = 0; i < BLOCK_COUNT; i++) {
       block_t *entry = &file->cache[i];
       if (entry->used && entry->start == start) {
         block = entry;
         break;
       }
-      if (entry->used < victim->used) victim = entry;
+      if (i >= (size_t)file->calu && entry->used < victim->used) victim = entry;
     }
     size_t chunk;
     if (!block && size >= 2 * BLOCK_SIZE) {
@@ -233,6 +234,24 @@ static H5FD_t *open_remote(const char *url, unsigned flags, hid_t fapl, haddr_t 
   block_t *first = file->cache;
   first->data = malloc(BLOCK_SIZE);
   if (!first->data || fetch(file, 0, BLOCK_SIZE, first->data)) goto failed;
+  /* The archived Calu3 upload has a stale v0 EOF and root free-list
+   * pointer. Only correct these fields in the read-only view of this exact
+   * object. A replacement must go through normal HDF5 inspection. */
+  if (!strcmp(url, "https://encode-public.s3.amazonaws.com/2023/02/08/"
+                   "c2160dc9-039a-40bc-9470-85a3e1eda7e4/ENCFF577IVZ.cndb") &&
+      file->size == 66573058980ULL &&
+      !strcmp(file->etag, "\"e6bef7e8221a19cb1becfec4fd513d8e-7937\"") &&
+      !memcmp(first->data + 40, "\0\10\0\0\0\0\0\0", 8) &&
+      !memcmp(first->data + 680, "HEAP", 4) &&
+      !memcmp(first->data + 696, "\xb0\x08\0\0\0\0\0\0", 8)) {
+    unsigned char heap[16];
+    if (fetch(file, 45454609076ULL + 2240, 16, heap) ||
+        memcmp(heap, "\1\0\0\0\0\0\0\0\x40\x02\0\0\0\0\0\0", 16)) goto failed;
+    file->calu = 1;
+    for (int i = 0; i < 8; i++) first->data[40+i] = (unsigned char)(file->size >> (8*i));
+    first->data[696] = 0xc0;
+    fprintf(stderr, "cndb: partial Calu3 recovery, only verified groups are listed.\n");
+  }
   first->used = ++file->clock;
   return &file->base;
 failed:
@@ -323,4 +342,26 @@ int cndb_http_stats(hid_t file, offset_t *requests, offset_t *bytes, offset_t *s
 int cndb_http_read(hid_t file, offset_t offset, size_t length, void *data) {
   remote_t *remote = remote_handle(file);
   return remote ? read_bytes(remote, offset, length, data) : -1;
+}
+
+int cndb_calu_recovery(hid_t file) {
+  remote_t *remote = remote_handle(file);
+  return remote && remote->calu;
+}
+
+void *cndb_signal_open(const char *url, offset_t size) {
+  remote_t *r = (remote_t *)open_remote(url, H5F_ACC_RDONLY, 0, 0);
+  if (!r || r->size == size) return r;
+  close_remote(&r->base);
+  return NULL;
+}
+
+int cndb_signal_read(void *handle, offset_t offset, size_t length, void *dest) {
+  remote_t *r = handle;
+  if (r->requests >= 256 || r->bytes > 128ULL * 1024 * 1024) return -1;
+  return read_bytes(r, offset, length, dest);
+}
+
+void cndb_signal_close(void *handle) {
+  close_remote(handle);
 }

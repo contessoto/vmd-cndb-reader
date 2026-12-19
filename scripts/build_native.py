@@ -80,6 +80,7 @@ def embed_controls(directory):
                "cndb_tools.tcl", "cndb_panel.tcl"]
     source = "\n".join((ROOT / "tcl" / name).read_text() for name in scripts)
     catalog = (ROOT / "data" / "encode-tracks.tsv").read_bytes()
+    catalog += (ROOT / "data" / "encode-signals.tsv").read_bytes()
     encoded = base64.encodebytes(zlib.compress(catalog, 9)).decode("ascii")
     source += "\nset ::cndb::tracks::catalog [encoding convertfrom utf-8 " \
               "[zlib decompress [binary decode base64 {\n" + encoded + "}]]]\n"

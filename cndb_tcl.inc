@@ -143,7 +143,15 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
     append_name("/", src->names);
     return src;
   }
-  if (src->catalog) {
+  if (src->remote && cndb_calu_recovery(src->file)) {
+    /* Other links include incomplete groups. These seven have been checked
+     * independently for topology, time axis and first/interior/last frames. */
+    for (int chr = 1; chr <= 7; chr++) {
+      char group[32];
+      snprintf(group, sizeof(group), "replica%d_chr%d", chr == 1 ? 2 : 1, chr);
+      if (append_name(group, src->names)) goto fail;
+    }
+  } else if (src->catalog) {
     if (cndb_catalog_names(src->catalog, append_name, src->names) < 0) goto fail;
   } else if (H5Literate(src->file, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, inspect_link, src) < 0) {
     tcl_error(interp, "Cannot read the HDF5 directory. Check for an incomplete file or a failed range request.");
@@ -310,7 +318,19 @@ static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *c
 
 static int open_stream_groups(handle_t *h, const char *name, cndb_catalog *catalog) {
   if (open_groups(h, name) < 0) return -1;
-  if (catalog && cndb_catalog_matches(catalog, name, h->group, h->spatial)) {
+  if (cndb_calu_recovery(h->file)) {
+    hid_t time = H5Dopen2(h->group, "time", H5P_DEFAULT);
+    if (time < 0) return -1;
+    hsize_t dims[1];
+    int valid = !shape(time, 1, dims) && dims[0] == 9999;
+    H5Dclose(time);
+    if (!valid || H5Lexists(h->spatial, "9999", H5P_DEFAULT) <= 0) return -1;
+    for (int i = 1; i <= 9999; i++) {
+      char key[16];
+      snprintf(key, sizeof(key), "%d", i);
+      if (add_frame(h, key, 0)) return -1;
+    }
+  } else if (catalog && cndb_catalog_matches(catalog, name, h->group, h->spatial)) {
     if (cndb_catalog_frames(catalog, name, append_key, h) < 0 || !h->nf) return -1;
     qsort(h->frames, (size_t)h->nf, sizeof(frame_t), order);
     /* An index with duplicate JSON keys can pass a link-count check while

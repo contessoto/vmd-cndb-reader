@@ -8,6 +8,7 @@ namespace eval ::cndb::tracks {
     variable cache
     variable chromosome ""
     variable options {}
+    variable assay ChIP-seq
     variable summary ""
     variable context ""
     variable selected ""
@@ -47,8 +48,8 @@ proc ::cndb::tracks::metadata {m} {
             if {$path ne $b && ![file isfile $path]} {continue}
             dict set result context "$d  ·  $c  ·  $id  ·  $chr"
             set valid 1
-        } elseif {$valid && $kind eq "P"} {
-            dict set result choices "$a  ·  $c  ·  $b" [list $a $c $d $e]
+        } elseif {$valid && $kind in {P R A}} {
+            dict set result choices "$a  ·  $c  ·  $b" [list $a $c $d $e $kind]
         }
     }
     return $result
@@ -81,21 +82,25 @@ proc ::cndb::tracks::fetch {m label} {
     variable cache
     set meta [metadata $m]
     set chr [dict get $meta chr]
-    lassign [dict get $meta choices $label] target file size url
+    lassign [dict get $meta choices $label] target file size url kind
     if {[info exists cache($m)] && [dict exists $cache($m) $file]} {
         return [dict get $cache($m) $file]
     }
     set coords [intervals $m]
-    set blob [::cndb::_peakdata $url $size]
-    set f [file tempfile path cndb.bed.gz]
-    try {
-        fconfigure $f -translation binary
-        puts -nonewline $f $blob
-        ::close $f
-        set result [::cndb::_track $path $chr $coords peaks]
-    } finally {
-        catch {::close $f}
-        file delete -- $path
+    if {$kind eq "R"} {
+        set result [::cndb::_track [list $url $size] $chr $coords bigwig]
+    } else {
+        set blob [::cndb::_peakdata $url $size]
+        set f [file tempfile path cndb.bed.gz]
+        try {
+            fconfigure $f -translation binary
+            puts -nonewline $f $blob
+            ::close $f
+            set result [::cndb::_track $path $chr $coords peaks]
+        } finally {
+            catch {::close $f}
+            file delete -- $path
+        }
     }
     dict set result label "$target  ·  $file"
     dict set result chr $chr
@@ -194,7 +199,40 @@ proc ::cndb::tracks::sync {} {
         set chromosome [dict get $meta chr]
         set context [dict get $meta context]
     }
-    set labels [lsort -dictionary [dict keys $options]]
+    variable assay
+    set assays {}
+    foreach {name code} {ChIP-seq P RNA-seq R ATAC-seq A} {
+        if {[lsearch -index 4 [dict values $options] $code] >= 0} {lappend assays $name}
+    }
+    $w.assay configure -values $assays -state [expr {[llength $assays] ? "readonly" : "disabled"}]
+    if {$assay ni $assays} {set assay [lindex $assays 0]}
+    filterAssay
+    $w.local.chr configure -state [expr {$chromosome eq "" ? "normal" : "readonly"}]
+    plot
+}
+
+proc ::cndb::tracks::filterAssay {} {
+    variable assay
+    variable options
+    variable selected
+    variable active
+    set w $::cndb::panel::win.body.tracks
+    set m $::cndb::panel::molecule
+    set labels {}
+    set codes {ChIP-seq P RNA-seq R ATAC-seq A}
+    dict for {label entry} $options {
+        if {[lindex $entry 4] eq [dict get $codes $assay]} {
+            lappend labels $label
+        }
+    }
+    set labels [lsort -dictionary $labels]
+    set hints {
+        {} {}
+        ChIP-seq {Model inputs · peak signal}
+        RNA-seq {Input experiments · unique reads by strand · maximum absolute coverage}
+        ATAC-seq {Same biosample term and assembly · check treatment and donor in ENCODE}
+    }
+    $w.hint configure -text [dict get $hints $assay]
     set selected [lindex $labels 0]
     if {[info exists active($m)]} {
         foreach label $labels {
@@ -209,8 +247,6 @@ proc ::cndb::tracks::sync {} {
         $w.choice configure -values {} -state disabled
         $w.load state disabled
     }
-    $w.local.chr configure -state [expr {$chromosome eq "" ? "normal" : "readonly"}]
-    plot
 }
 
 proc ::cndb::tracks::load {{path ""}} {
@@ -354,12 +390,12 @@ proc ::cndb::tracks::plot {} {
     set canvas $::cndb::panel::win.body.tracks.strip
     $canvas delete all
     set m $::cndb::panel::molecule
-    set summary "Select a ChIP-seq track or load a local file."
+    set summary "Select an ENCODE track or load a local file."
     if {![info exists active($m)]} {grid remove $canvas; return}
     set levels [dict get $active($m) bands]
     set n [llength $levels]
     set mode [dict get $active($m) ramp mode]
-    set hint [expr {$mode eq "Rank" ? "NDB rank (0–9)" : "Linear peak signal"}]
+    set hint [expr {$mode eq "Rank" ? "NDB rank (0–9)" : "Linear signal"}]
     set summary "[dict get $active($m) chr]  ·  [dict get $active($m) nonzero] / $n positive sites  ·  $hint  ·  Hover for values"
     grid $canvas
     set w [expr {max(1, [winfo width $canvas])}]
@@ -412,9 +448,13 @@ proc ::cndb::tracks::hover {canvas x} {
 proc ::cndb::tracks::build {w} {
     ttk::label $w.context -textvariable ::cndb::tracks::context -font TkHeadingFont -wraplength 530
     ttk::combobox $w.choice -textvariable ::cndb::tracks::selected -state readonly -height 12
-    ttk::button $w.load -text "Load ChIP-seq" -command ::cndb::tracks::load
+    ttk::combobox $w.assay -width 10 -state readonly -textvariable ::cndb::tracks::assay
+    bind $w.assay <<ComboboxSelected>> ::cndb::tracks::filterAssay
+    ttk::label $w.hint -wraplength 540
+    ttk::button $w.load -text "Load track" -command ::cndb::tracks::load
     grid columnconfigure $w 0 -weight 1
-    grid $w.context - -sticky w -pady {0 4}
+    grid $w.context $w.assay -sticky w -pady {0 4}
+    grid $w.hint - -sticky w
     grid $w.choice $w.load -sticky ew -padx {0 4}
     set row [ttk::frame $w.local]
     ttk::label $row.title -text "Local track"

@@ -170,3 +170,23 @@ def test_local_track_and_source_matching(launcher, tmp_path):
             if {![catch {::cndb::_peakdata $url $n}]} {error "Wrong size accepted"}
         }
     """)
+
+
+def test_assay_selection_and_bigwig_validation(launcher, tmp_path):
+    run_vmd(launcher, tmp_path, "/", """
+        foreach {id expected} {ENCFF026DPP {A P R} ENCFF577IVZ {P R}} {
+            set path [lindex [dict values [::cndb::panel::encodeMatches $id]] 0]
+            set ::cndb::tracks::origin(99) [list $path replica2_chr1]
+            set choices [dict get [::cndb::tracks::metadata 99] choices]
+            set kinds [lmap entry [dict values $choices] {lindex $entry 4}]
+            if {[lsort -unique $kinds] ne $expected} {error "Wrong assay match for $id"}
+        }
+        foreach strand {+ -} {
+            if {[lsearch -glob [dict keys $choices] "RNA-seq $strand rep *"] < 0} {
+                error "Missing RNA strand"
+            }
+        }
+        foreach invalid {{https://example.invalid/file.bigWig 100} {x 0} {x 9999999999} {x}} {
+            if {![catch {::cndb::_track $invalid chr1 {{1 10}} bigwig}]} {error "Invalid URL accepted"}
+        }
+    """)

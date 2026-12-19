@@ -328,7 +328,11 @@ proc ::cndb::panel::inspect {{autoOpen 0}} {
         selectReplica
         grid remove $win.body.groups
         grid $win.body.pair
-        message "Choose a replica and chromosome, then click Open."
+        if {[file tail $path] eq "ENCFF577IVZ.cndb" && [llength $names] == 7} {
+            message "Partial Calu3 recovery · replica 2 for chr1, replica 1 for chr2–7. Choose a pair and click Open."
+        } else {
+            message "Choose a replica and chromosome, then click Open."
+        }
     } elseif {[llength $names] == 1} {
         if {!$autoOpen} {
             grid $win.body.label

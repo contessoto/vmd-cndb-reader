@@ -1,4 +1,4 @@
-/* Fetch only canonical public ENCODE peak objects. This transport never
+/* Fetch public ENCODE peak objects or the fixed NDB catalog. This transport never
  * follows redirects, writes to disk or expands the compressed payload. */
 #include <curl/curl.h>
 
@@ -18,27 +18,35 @@ static size_t peak_write(char *src, size_t size, size_t count, void *data) {
 
 static int peakdata_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
   (void)data;
-  if (objc != 3) {
-    Tcl_WrongNumArgs(interp, 1, objv, "url expected_bytes");
-    return TCL_ERROR;
-  }
-  int length;
-  const char *url = Tcl_GetStringFromObj(objv[1], &length);
-  static const char pattern[] =
-      "^https://encode-public[.]s3[.]amazonaws[.]com/"
-      "[0-9]{4}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])/"
-      "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/"
-      "ENCFF[0-9]{3}[A-Z]{3}[.]bed[.]gz$";
-  if (length > 128 || memchr(url, 0, (size_t)length) ||
-      Tcl_RegExpMatch(interp, url, pattern) != 1)
-    return tcl_error(interp, "Expected a direct HTTPS URL for a public ENCODE BED.gz file");
+  int catalog = data != NULL;
+  const char *url = "https://ndb.rice.edu/visual-preview/api/catalog";
+  long expected = 2 * 1024 * 1024;
+  if (catalog) {
+    if (objc != 1) return tcl_error(interp, "Expected _ndbcatalog without arguments");
+  } else {
+    if (objc != 3) {
+      Tcl_WrongNumArgs(interp, 1, objv, "url expected_bytes");
+      return TCL_ERROR;
+    }
+    int length;
+    url = Tcl_GetStringFromObj(objv[1], &length);
+    static const char pattern[] =
+        "^https://encode-public[.]s3[.]amazonaws[.]com/"
+        "[0-9]{4}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])/"
+        "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/"
+        "ENCFF[0-9]{3}[A-Z]{3}[.]bed[.]gz$";
+    if (length > 128 || memchr(url, 0, (size_t)length) ||
+        Tcl_RegExpMatch(interp, url, pattern) != 1)
+      return tcl_error(interp, "Expected a direct HTTPS URL for a public ENCODE BED.gz file");
 
-  const char *number = Tcl_GetStringFromObj(objv[2], &length);
-  if (length < 1 || length > 7 || strspn(number, "0123456789") != (size_t)length)
-    return tcl_error(interp, "Expected a decimal ENCODE file size up to 8 MiB");
-  long expected = strtol(number, NULL, 10);
-  if (expected < 18 || expected > 8 * 1024 * 1024)
-    return tcl_error(interp, "ENCODE gzip size must be between 18 bytes and 8 MiB");
+    const char *number = Tcl_GetStringFromObj(objv[2], &length);
+    if (length < 1 || length > 7 || strspn(number, "0123456789") != (size_t)length)
+      return tcl_error(interp, "Expected a decimal ENCODE file size up to 8 MiB");
+    expected = strtol(number, NULL, 10);
+    if (expected < 18 || expected > 8 * 1024 * 1024)
+      return tcl_error(interp, "ENCODE gzip size must be between 18 bytes and 8 MiB");
+
+  }
 
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
     return tcl_error(interp, "Cannot initialize ENCODE transport");
@@ -77,7 +85,10 @@ static int peakdata_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *
   rc = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
   if (rc) goto done;
   if (status != 200) {
-    Tcl_SetObjResult(interp, Tcl_ObjPrintf("ENCODE returned HTTP %ld", status));
+    Tcl_SetObjResult(interp, Tcl_ObjPrintf("%s returned HTTP %ld", catalog ? "NDB" : "ENCODE", status));
+  } else if (catalog) {
+    Tcl_SetObjResult(interp, Tcl_NewStringObj((const char *)out.bytes, (int)out.used));
+    result = TCL_OK;
   } else if (out.used != out.capacity) {
     tcl_error(interp, "ENCODE response size differs from the expected file size");
   } else if (memcmp(out.bytes, "\x1f\x8b\x08", 3) || (out.bytes[3] & 0xe0)) {
@@ -87,7 +98,7 @@ static int peakdata_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *
     result = TCL_OK;
   }
 done:
-  if (rc) Tcl_SetObjResult(interp, Tcl_ObjPrintf("ENCODE request failed: %s", curl_easy_strerror(rc)));
+  if (rc) Tcl_SetObjResult(interp, Tcl_ObjPrintf("%s request failed: %s", catalog ? "NDB" : "ENCODE", curl_easy_strerror(rc)));
   Tcl_DecrRefCount(payload);
   curl_easy_cleanup(curl);
   curl_global_cleanup();

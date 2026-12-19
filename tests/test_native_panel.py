@@ -29,6 +29,15 @@ if {[catch {
         if {[$e.load instate !disabled]} {error "Implicit choice for $key"}
         $e.query delete 0 end
     }
+    if {![winfo ismapped $b.ndb]} {error "Missing NDB browser"}
+    $b.ndb.query insert 0 GM12878-chr21-500
+    ::cndb::catalog::filter
+    if {[$b.ndb.load instate disabled] || ![string match *Mello* [$b.ndb.models get]]} {
+        error "NDB model not found"
+    }
+    $b.ndb.query delete 0 end
+    ::cndb::catalog::filter
+    if {[llength [$b.ndb.models cget -values]] < 80} {error "Incomplete NDB fallback"}
     # The molfile interface cannot pick a group. The native reader queues
     # the chooser after returning instead of opening an arbitrary trajectory.
     if {![catch {mol new $env(TEST_INPUT) waitfor all}]} {error "Implicit trajectory selection"}
@@ -53,7 +62,7 @@ if {[catch {
     if {[dict get [::cndb::stats $m] total] != 7} {error "Wrong molecule"}
     $b.title.tracks invoke
     update
-    if {[winfo ismapped $e] || ![winfo ismapped $b.tracks] || [winfo ismapped $b.pair] ||
+    if {[winfo ismapped $e] || [winfo ismapped $b.ndb] || ![winfo ismapped $b.tracks] || [winfo ismapped $b.pair] ||
         [$b.tracks.local.chr get] ne "chr7"} {error "Incorrect track context"}
     set atoms [atomselect $m all]
     set before [$atoms get {type user user2 beta occupancy}]

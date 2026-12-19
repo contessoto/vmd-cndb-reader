@@ -426,6 +426,7 @@ VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
   Tcl_CreateObjCommand(interp, "::cndb::_source", source_cmd, state, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_track", track_cmd, NULL, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_curve", curve_cmd, NULL, NULL);
+  Tcl_CreateObjCommand(interp, "::cndb::_ndbcatalog", peakdata_cmd, state, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_peakdata", peakdata_cmd, NULL, NULL);
   if (Tcl_EvalEx(interp, cndb_controls, -1, TCL_EVAL_GLOBAL) != TCL_OK)
     return TCL_ERROR;

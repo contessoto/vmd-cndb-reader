@@ -209,11 +209,10 @@ proc ::cndb::panel::chooseTrajectory {path} {
 proc ::cndb::panel::encodeMatches {query} {
     set matches {}
     set key [string tolower [string trim $query]]
-    foreach line [split $::cndb::tracks::catalog "\n"] {
-        if {[string index $line 0] ne "M"} {continue}
-        lassign [split $line "\t"] kind file dataset url assembly sample
-        set label "$sample  ·  $assembly  ·  $file  ·  $dataset"
-        if {$key eq "" || [string first $key [string tolower "$label ${sample}_$assembly"]] >= 0} {
+    ::cndb::catalog::init
+    dict for {label details} $::cndb::catalog::models {
+        lassign $details url alias
+        if {$key eq "" || [string first $key [string tolower "$label $alias"]] >= 0} {
             dict set matches $label $url
         }
     }
@@ -248,11 +247,23 @@ proc ::cndb::panel::loadEncode {} {
     inspect 1
 }
 
+# Browsing the catalog must not replace the active stream or its track.
+proc ::cndb::panel::allModels {} {
+    variable win
+    variable encodeQuery
+    ::cndb::tools::page Source
+    set encodeQuery ""
+    set row $win.body.encode
+    update idletasks
+    focus $row.models
+    event generate $row.models <Down>
+}
+
 proc ::cndb::panel::encodeControls {b} {
     set row [ttk::frame $b.encode]
     grid $row -columnspan 3 -sticky ew -padx {0 5} -pady {0 5}
     grid columnconfigure $row 2 -weight 1
-    ttk::label $row.title -text "ENCODE" -font TkHeadingFont
+    ttk::label $row.title -text "ENCODE" -width 8 -font TkHeadingFont
     ttk::entry $row.query -width 14 -textvariable ::cndb::panel::encodeQuery
     ttk::combobox $row.models -state readonly -width 32 -height 14
     ttk::button $row.load -text "Load model" -command ::cndb::panel::loadEncode
@@ -592,7 +603,7 @@ proc ::cndb::panel::release {} {
         updateList
         showControls 0
         ::cndb::tools::sync
-        message "Search ENCODE by sample or accession, browse files or paste a URL."
+        message "Filter by sample or ID, choose a file, or paste a CNDB URL."
     }
 }
 
@@ -699,11 +710,14 @@ proc ::cndb::panel::show {} {
     $examples add command -label "NDB   ·   GM12878 chr21" -command {::cndb::panel::example NDB}
     $examples add command -label "ENCODE   ·   A673 chr1" -command {::cndb::panel::example A673}
     ttk::entry $b.source -textvariable ::cndb::panel::source -width 44
-    ttk::button $b.browse -text "Browse…" -command ::cndb::panel::browse
-    ttk::button $b.inspect -text Load -command {::cndb::panel::inspect 1}
+    ttk::button $b.browse -text "Local file…" -command ::cndb::panel::browse
+    ttk::button $b.inspect -text "Load URL" -command {::cndb::panel::inspect 1}
     grid $b.title -row 0 -column 0 -sticky w -pady {0 4}
-    grid $b.examples -row 0 -column 1 -columnspan 2 -sticky e -pady {0 4} -padx {0 5}
+    ttk::button $b.allModels -text "All ENCODE ([dict size [encodeMatches {}]])" -command ::cndb::panel::allModels
+    grid $b.allModels -row 0 -column 1 -sticky e -pady {0 4}
+    grid $b.examples -row 0 -column 2 -sticky e -pady {0 4} -padx {0 5}
     encodeControls $b
+    ::cndb::catalog::controls $b
     grid $b.source $b.browse $b.inspect -sticky ew -padx {0 5}
     bind $b.source <Return> {::cndb::panel::inspect 1}
     ttk::label $b.label -text Trajectory -font TkHeadingFont

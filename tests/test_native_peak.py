@@ -190,3 +190,25 @@ def test_assay_selection_and_bigwig_validation(launcher, tmp_path):
             if {![catch {::cndb::_track $invalid chr1 {{1 10}} bigwig}]} {error "Invalid URL accepted"}
         }
     """)
+
+
+def test_ndb_assembly_and_catalog_integrity(launcher, tmp_path):
+    run_vmd(launcher, tmp_path, "/", """
+        set base https://ndb.rice.edu/d/Mello_etal_2026_GM12878_500-frames
+        set ::cndb::tracks::origin(99) [list $base/GM12878-chr01-500-frames.cndb /]
+        set meta [::cndb::tracks::metadata 99]
+        if {[dict get $meta chr] ne "chr1" || ![string match *hg19* [dict get $meta context]]} {
+            error "Incorrect NDB assembly or chromosome"
+        }
+        set labels [dict keys [dict get $meta choices]]
+        foreach acc {ENCFF473RXY ENCFF816AHV ENCFF584NAD ENCFF435ICE} {
+            if {[lsearch -glob $labels *$acc*] < 0} {error "Missing NDB track $acc"}
+        }
+        set ::cndb::tracks::origin(99) [list https://example.org/GM12878-chr01-500-frames.cndb /]
+        if {[dict size [dict get [::cndb::tracks::metadata 99] choices]]} {error "Untrusted origin"}
+        set before $::cndb::catalog::ndb
+        if {![catch {::cndb::catalog::setNdb {../bad.cndb https://other.test/x.cndb}}] ||
+            $before ne $::cndb::catalog::ndb} {error "Bad catalog replaced fallback"}
+        ::cndb::catalog::setNdb {study/chr21.cndb study/chr21.cndb}
+        if {[dict values $::cndb::catalog::ndb] ne "https://ndb.rice.edu/d/study/chr21.cndb"} {error "Invalid link"}
+    """)

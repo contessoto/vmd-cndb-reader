@@ -77,10 +77,12 @@ def install_reader(binary, app):
 def embed_controls(directory):
     scripts = ["cndb_native.tcl", "cndb_colors.tcl", "cndb_display.tcl",
                "cndb_render.tcl", "cndb_movie.tcl", "cndb_gradient.tcl", "cndb_tracks.tcl", "cndb_rgb.tcl",
-               "cndb_tools.tcl", "cndb_panel.tcl"]
+               "cndb_catalog.tcl", "cndb_tools.tcl", "cndb_panel.tcl"]
     source = "\n".join((ROOT / "tcl" / name).read_text() for name in scripts)
     catalog = (ROOT / "data" / "encode-tracks.tsv").read_bytes()
     catalog += (ROOT / "data" / "encode-signals.tsv").read_bytes()
+    catalog += (ROOT / "data" / "related-tracks.tsv").read_bytes()
+    catalog += b"".join(b"N\t" + line for line in (ROOT / "data" / "ndb-files.txt").read_bytes().splitlines(True))
     encoded = base64.encodebytes(zlib.compress(catalog, 9)).decode("ascii")
     source += "\nset ::cndb::tracks::catalog [encoding convertfrom utf-8 " \
               "[zlib decompress [binary decode base64 {\n" + encoded + "}]]]\n"

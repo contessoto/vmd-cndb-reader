@@ -24,7 +24,7 @@ proc ::cndb::tools::page {name} {
     set b $::cndb::panel::win.body
     if {$current eq "Source" && $name ne "Source"} {
         set sourceWidgets {}
-        foreach key {encode source browse inspect label groups open pair} {
+        foreach key {encode ndb source browse inspect label groups open pair} {
             set widget $b.$key
             if {[winfo manager $widget] eq "grid"} {lappend sourceWidgets $widget}
         }

@@ -23,7 +23,14 @@ The main timeline counts the one frame held in memory.
 Opening a multi-trajectory file through the standard molfile dialog can
 produce a VMD read warning before the panel opens to ask for a selection.
 
-In **Source → ENCODE**, browse the bundled catalog or search by sample,
+**Source** accepts local files and direct CNDB URLs. For NDB, filter by study,
+sample or filename, choose an entry and click **Fetch**. **Refresh** queries
+the NDB visual viewer catalog. The bundled fallback contains 80 public links
+from Foldpark’s NDB catalog and the NDB checkout. Opening them requires the
+server to be reachable.
+
+Click **All ENCODE** from any tab to clear the model filter and browse all
+56 physical models. In **Source → ENCODE**, search by sample,
 sample and assembly (e.g. `A673_GRCh38`), file (`ENCFF837YND`) or ENCSR ID.
 Select a match and click **Load model**, then choose a replica and chromosome
 and click **Open**. Searching is offline. For the incomplete Calu3 deposit
@@ -53,11 +60,16 @@ defaults. Changing the continuous color scale affects the entire VMD scene.
 
 Open K562 (`ENCFF026DPP`) and select **Tracks**. Choose an assay and a
 file, then **Load track**. The embedded catalog matches the model on opening.
-Only the selected track is fetched.
+Only the selected track is fetched. Filter by target, ENCFF, ENCSR, `input`
+or `related`. Input refers to a model input experiment. Related files share
+the biosample term and assembly, but may differ in donor or treatment.
+The Mello GM12878 500-frame series uses hg19. Keep the original filenames
+for automatic matching of local copies. For unknown samples or assemblies,
+supply your own matching track.
 
-- ChIP-seq lists peak files from the model inputs.
+- ChIP-seq lists input peaks and related narrowPeak files.
 - RNA-seq lists unique-read bigWig coverage by strand and biological replicate
-  from input experiments. The reader uses full-resolution, compressed bedGraph
+  from input and related experiments. The reader uses full-resolution, compressed bedGraph
   sections and maps the maximum absolute coverage to each bead. This measures
   coverage, not gene-level expression.
 - ATAC-seq lists replicated and IDR narrowPeak files with the same biosample
@@ -67,7 +79,9 @@ Only the selected track is fetched.
 To refresh the bundled snapshot, run
 `python3 scripts/encode_catalog.py /path/to/encode-physical-models.json` and
 `python3 scripts/encode_signals.py /path/to/encode-physical-models.json exports/*.json > data/encode-signals.tsv`
-with ENCODE File search exports as described in the script, then rebuild.
+with ENCODE File search exports as described in the script. Then run
+`python3 scripts/related_tracks.py /path/to/encode-physical-models.json related/*.json > data/related-tracks.tsv`
+with the matching sample and assembly searches and rebuild.
 
 **Local track** accepts scored BED (column 7 for ENCODE peaks, otherwise
 column 5) and bedGraph (column 4), plain or gzip. Check the genome assembly

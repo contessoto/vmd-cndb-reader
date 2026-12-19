@@ -27,7 +27,6 @@ proc ::cndb::tracks::forget {m} {
 
 proc ::cndb::tracks::metadata {m} {
     variable origin
-    variable catalog
     if {[info exists origin($m)]} {
         lassign $origin($m) path group
     } else {
@@ -39,17 +38,29 @@ proc ::cndb::tracks::metadata {m} {
         regexp -nocase {(?:^|[_.-])(chr[0-9XYM]+)(?:[_.-]|$)} [file tail $path] -> chr
     }
     set result [dict create chr $chr choices {} context "Local track  ·  Use the same genome assembly as the model."]
-    if {![regexp {^(ENCFF[A-Z0-9]+)\.cndb$} [file tail $path] -> id] || $chr eq ""} {return $result}
+    if {$chr eq ""} {return $result}
+    ::cndb::catalog::init
     set valid 0
-    foreach line [split $catalog "\n"] {
-        lassign [split $line "\t"] kind file a b c d e
-        if {$file ne $id} {continue}
+    if {[regexp {^GM12878-chr[0-9XY]+-500-frames\.cndb$} [file tail $path]] &&
+        ([file isfile $path] || $path eq "https://ndb.rice.edu/d/Mello_etal_2026_GM12878_500-frames/[file tail $path]")} {
+        regsub {^chr0+([1-9])$} $chr {chr\1} chr
+        dict set result chr $chr
+        set id GM12878-hg19
+        dict set result context "GM12878  ·  hg19  ·  $chr"
+        set valid 1
+    } elseif {![regexp {^(ENCFF[A-Z0-9]+)\.cndb$} [file tail $path] -> id]} {
+        return $result
+    }
+    if {![info exists ::cndb::catalog::rows($id)]} {return $result}
+    foreach line $::cndb::catalog::rows($id) {
+        lassign [split $line "\t"] kind file a b c d e provenance
         if {$kind eq "M"} {
             if {$path ne $b && ![file isfile $path]} {continue}
             dict set result context "$d  ·  $c  ·  $id  ·  $chr"
             set valid 1
         } elseif {$valid && $kind in {P R A}} {
-            dict set result choices "$a  ·  $c  ·  $b" [list $a $c $d $e $kind]
+            set suffix [expr {$provenance eq "related" || $kind eq "A" ? "related" : "input"}]
+            dict set result choices "$a  ·  $c  ·  $b  ·  $suffix" [list $a $c $d $e $kind]
         }
     }
     return $result
@@ -190,6 +201,7 @@ proc ::cndb::tracks::sync {} {
     variable active
     set m $::cndb::panel::molecule
     set w $::cndb::panel::win.body.tracks
+    $w.find delete 0 end
     set options {}
     set context ""
     set chromosome ""
@@ -220,7 +232,9 @@ proc ::cndb::tracks::filterAssay {} {
     set m $::cndb::panel::molecule
     set labels {}
     set codes {ChIP-seq P RNA-seq R ATAC-seq A}
+    set query [string tolower [string trim [$w.find get]]]
     dict for {label entry} $options {
+        if {$query ne "" && [string first $query [string tolower $label]] < 0} {continue}
         if {[lindex $entry 4] eq [dict get $codes $assay]} {
             lappend labels $label
         }
@@ -228,8 +242,8 @@ proc ::cndb::tracks::filterAssay {} {
     set labels [lsort -dictionary $labels]
     set hints {
         {} {}
-        ChIP-seq {Model inputs · peak signal}
-        RNA-seq {Input experiments · unique reads by strand · maximum absolute coverage}
+        ChIP-seq {Peak signal · related files may differ in treatment or donor}
+        RNA-seq {Unique reads by strand · maximum absolute coverage}
         ATAC-seq {Same biosample term and assembly · check treatment and donor in ENCODE}
     }
     $w.hint configure -text [dict get $hints $assay]
@@ -450,11 +464,16 @@ proc ::cndb::tracks::build {w} {
     ttk::combobox $w.choice -textvariable ::cndb::tracks::selected -state readonly -height 12
     ttk::combobox $w.assay -width 10 -state readonly -textvariable ::cndb::tracks::assay
     bind $w.assay <<ComboboxSelected>> ::cndb::tracks::filterAssay
-    ttk::label $w.hint -wraplength 540
+    ttk::label $w.hint -wraplength 395
+    ttk::entry $w.find -width 13
+    bind $w.find <FocusIn> {::cndb::panel::message "Search by target, file, experiment, input or related."}
+    bind $w.find <KeyRelease> ::cndb::tracks::filterAssay
+    bind $w.find <Escape> [list $w.find delete 0 end]
+    bind $w.find <Return> [list $w.load invoke]
     ttk::button $w.load -text "Load track" -command ::cndb::tracks::load
     grid columnconfigure $w 0 -weight 1
     grid $w.context $w.assay -sticky w -pady {0 4}
-    grid $w.hint - -sticky w
+    grid $w.hint $w.find -sticky ew
     grid $w.choice $w.load -sticky ew -padx {0 4}
     set row [ttk::frame $w.local]
     ttk::label $row.title -text "Local track"

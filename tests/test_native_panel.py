@@ -17,6 +17,18 @@ if {[catch {
     update
     set b .cndb_stream.body
     if {![winfo ismapped $b]} {error "Panel did not appear"}
+    set e $b.encode
+    if {![winfo ismapped $e] || [llength [$e.models cget -values]] < 56} {error "Missing models"}
+    foreach key {Calu3_GRCh38 enCSR579dut ENCFF577IVZ} {
+        $e.query insert 0 $key
+        if {[$e.load instate disabled] || ![string match *ENCFF577IVZ* [$e.models get]]} {error "Search $key"}
+        $e.query delete 0 end
+    }
+    foreach key {GRCh38 nonexistent} {
+        $e.query insert 0 $key
+        if {[$e.load instate !disabled]} {error "Implicit choice for $key"}
+        $e.query delete 0 end
+    }
     # The molfile interface cannot pick a group. The native reader queues
     # the chooser after returning instead of opening an arbitrary trajectory.
     if {![catch {mol new $env(TEST_INPUT) waitfor all}]} {error "Implicit trajectory selection"}
@@ -41,7 +53,7 @@ if {[catch {
     if {[dict get [::cndb::stats $m] total] != 7} {error "Wrong molecule"}
     $b.title.tracks invoke
     update
-    if {![winfo ismapped $b.tracks] || [winfo ismapped $b.pair] ||
+    if {[winfo ismapped $e] || ![winfo ismapped $b.tracks] || [winfo ismapped $b.pair] ||
         [$b.tracks.local.chr get] ne "chr7"} {error "Incorrect track context"}
     set atoms [atomselect $m all]
     set before [$atoms get {type user user2 beta occupancy}]
@@ -89,7 +101,7 @@ if {[catch {
     $b.colors.ab invoke
     if {[info exists ::cndb::tracks::active($m)]} {error "Track not hidden"}
     $b.colors.track invoke
-    $b.style.beads invoke
+    $b.colors.style.menu invoke Beads
     if {[dict get $::cndb::tracks::active($m) ramp] ne $chosen} {error "Lost track colors"}
     if {$::cndb::panel::colorMode ne "Track" || [molinfo $m get numreps] != 1 || ![info exists ::cndb::rgb::handles($m)] ||
         [$atoms get {type user user2 beta occupancy}] ne $before} {error "Track affected atom fields"}
@@ -101,7 +113,7 @@ if {[catch {
     $b.colors.reset invoke
     $b.title.source invoke
     update
-    if {![winfo ismapped $b.pair] || [winfo ismapped $b.groups]} {error "Source view lost"}
+    if {![winfo ismapped $e] || ![winfo ismapped $b.pair] || [winfo ismapped $b.groups]} {error "Source view lost"}
     if {[catch {::cndb::compartment $m invalid}] == 0} {error "Invalid view accepted"}
     if {[colorinfo scale method] ne "CET_R2" || [colorinfo category Display Background] ne "white" ||
         [display get projection] ne "Orthographic"} {error "Unexpected initial scene"}
@@ -111,16 +123,14 @@ if {[catch {
     $b.colors.subtypes invoke
     $b.legend.row0.cA1.menu invoke 7
     if {[dict get [::cndb::appearance $m] palette A1] ne "green"} {error "A1 color not applied"}
-    $b.style.width set 1.5
-    event generate $b.style.width <<ComboboxSelected>>
-    $b.style.surface set Glossy
-    event generate $b.style.surface <<ComboboxSelected>>
+    $b.colors.style.menu.width invoke [$b.colors.style.menu.width index 1.5]
+    $b.colors.style.menu.surface invoke Glossy
     update
     if {[dict get [::cndb::appearance $m] width] != 1.5 ||
         [molinfo $m get {{material 0}}] ne "Glossy"} {error "Style controls failed"}
     $b.colors.reset invoke
     if {[molinfo $m get {{color 0} {material 0}}] ne "Index AOChalky"} {error "Reset failed"}
-    $b.style.beads invoke
+    $b.colors.style.menu invoke Beads
     axes location off
     display update on
     display update ui

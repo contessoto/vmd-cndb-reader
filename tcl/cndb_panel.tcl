@@ -3,6 +3,7 @@ package provide cndb_panel 1.0
 
 namespace eval ::cndb::panel {
     variable win .cndb_stream
+    variable encodeQuery ""
     variable source ""
     variable inspected ""
     variable trajectory ""
@@ -203,6 +204,69 @@ proc ::cndb::panel::chooseTrajectory {path} {
     inspect
 }
 
+# One bundled catalog supplies both the model selector and its ChIP-seq inputs.
+# Resolve only catalog entries, never construct storage URLs from user text.
+proc ::cndb::panel::encodeMatches {query} {
+    set matches {}
+    set key [string tolower [string trim $query]]
+    foreach line [split $::cndb::tracks::catalog "\n"] {
+        if {[string index $line 0] ne "M"} {continue}
+        lassign [split $line "\t"] kind file dataset url assembly sample
+        set label "$sample  ·  $assembly  ·  $file  ·  $dataset"
+        if {$key eq "" || [string first $key [string tolower "$label ${sample}_$assembly"]] >= 0} {
+            dict set matches $label $url
+        }
+    }
+    return $matches
+}
+
+proc ::cndb::panel::filterEncode {} {
+    variable win
+    set row $win.body.encode
+    set matches [encodeMatches $::cndb::panel::encodeQuery]
+    $row.models configure -values [dict keys $matches]
+    set count [dict size $matches]
+    if {$count == 1} {
+        $row.models current 0
+    } elseif {$count} {
+        $row.models set "Choose from $count models"
+    } else {
+        $row.models set "No matching model"
+    }
+    $row.models state [expr {$count ? "!disabled" : "disabled"}]
+    $row.load state [expr {$count == 1 ? "!disabled" : "disabled"}]
+}
+
+proc ::cndb::panel::loadEncode {} {
+    variable win
+    variable source
+    set row $win.body.encode
+    set label [$row.models get]
+    set matches [encodeMatches $::cndb::panel::encodeQuery]
+    if {![dict exists $matches $label]} {focus $row.models; return}
+    set source [dict get $matches $label]
+    inspect 1
+}
+
+proc ::cndb::panel::encodeControls {b} {
+    set row [ttk::frame $b.encode]
+    grid $row -columnspan 3 -sticky ew -padx {0 5} -pady {0 5}
+    grid columnconfigure $row 2 -weight 1
+    ttk::label $row.title -text "ENCODE" -font TkHeadingFont
+    ttk::entry $row.query -width 14 -textvariable ::cndb::panel::encodeQuery
+    ttk::combobox $row.models -state readonly -width 32 -height 14
+    ttk::button $row.load -text "Load model" -command ::cndb::panel::loadEncode
+    grid $row.title $row.query $row.models $row.load -sticky ew -padx 2
+    bind $row.models <<ComboboxSelected>> [list $row.load state !disabled]
+    bind $row.query <Return> ::cndb::panel::loadEncode
+    bind $row.models <Return> ::cndb::panel::loadEncode
+    bind $row.query <Escape> [list $row.query delete 0 end]
+    trace add variable ::cndb::panel::encodeQuery write ::cndb::panel::encodeChanged
+    filterEncode
+}
+
+proc ::cndb::panel::encodeChanged {args} {filterEncode}
+
 proc ::cndb::panel::example {name} {
     variable source
     variable trajectory
@@ -341,7 +405,7 @@ proc ::cndb::panel::selectActive {} {
 proc ::cndb::panel::showControls {enabled} {
     variable win
     variable known
-    foreach widget {rule active release seek nav style colors legend views details} {
+    foreach widget {rule active release seek nav colors legend views details} {
         if {$enabled || ([dict size $known] && $widget in {rule active release})} {
             grid $win.body.$widget
         } else {
@@ -524,7 +588,7 @@ proc ::cndb::panel::release {} {
         updateList
         showControls 0
         ::cndb::tools::sync
-        message "Browse for a local file, paste a direct CNDB URL or choose an example."
+        message "Search ENCODE by sample or accession, browse files or paste a URL."
     }
 }
 
@@ -635,6 +699,7 @@ proc ::cndb::panel::show {} {
     ttk::button $b.inspect -text Load -command {::cndb::panel::inspect 1}
     grid $b.title -row 0 -column 0 -sticky w -pady {0 4}
     grid $b.examples -row 0 -column 1 -columnspan 2 -sticky e -pady {0 4} -padx {0 5}
+    encodeControls $b
     grid $b.source $b.browse $b.inspect -sticky ew -padx {0 5}
     bind $b.source <Return> {::cndb::panel::inspect 1}
     ttk::label $b.label -text Trajectory -font TkHeadingFont
@@ -693,6 +758,7 @@ proc ::cndb::panel::show {} {
     ::cndb::tools::build $b
     bind $win <Unmap> {if {[string equal %W .cndb_stream]} {::cndb::panel::stop}}
     bind $win <Destroy> {if {[string equal %W .cndb_stream]} {
+        trace remove variable ::cndb::panel::encodeQuery write ::cndb::panel::encodeChanged
         trace remove variable ::cndb::panel::source write ::cndb::panel::sourceChanged
         ::cndb::panel::release
     }}

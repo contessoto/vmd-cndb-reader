@@ -146,6 +146,7 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
   if (src->catalog) {
     if (cndb_catalog_names(src->catalog, append_name, src->names) < 0) goto fail;
   } else if (H5Literate(src->file, H5_INDEX_NAME, H5_ITER_NATIVE, NULL, inspect_link, src) < 0) {
+    tcl_error(interp, "Cannot read the HDF5 directory. Check for an incomplete file or a failed range request.");
     goto fail;
   }
   int count;
@@ -412,5 +413,5 @@ VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
     state->gui = interp;
     panel_state = state;
   }
-  return Tcl_PkgProvide(interp, "cndb_native", "0.10");
+  return Tcl_PkgProvide(interp, "cndb_native", "0.11");
 }

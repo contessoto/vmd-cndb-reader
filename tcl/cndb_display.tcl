@@ -84,7 +84,7 @@ proc ::cndb::panel::syncAppearance {} {
         set scaleName [colorinfo scale method]
         set view $::cndb::views($molecule)
     }
-    foreach widget {style.newtube style.tube style.beads style.width style.surface
+    foreach widget {colors.style
                     colors.index colors.ab colors.subtypes colors.reset colors.fit} {
         $win.body.$widget state [expr {$enabled ? "!disabled" : "disabled"}]
     }
@@ -156,25 +156,6 @@ proc ::cndb::panel::legend {} {
 }
 
 proc ::cndb::panel::displayControls {b} {
-    set style [ttk::frame $b.style]
-    grid $style -columnspan 3 -sticky ew -pady {8 0}
-    ttk::label $style.title -text Style -width 9 -font TkHeadingFont
-    foreach name {NewTube Tube Beads} {
-        ttk::radiobutton $style.[string tolower $name] -text $name -value $name \
-            -variable ::cndb::panel::style -command ::cndb::panel::applyAppearance
-    }
-    ttk::label $style.widthlabel -text Width
-    ttk::combobox $style.width -textvariable ::cndb::panel::width -width 4 -state readonly \
-        -values {0.5 0.75 1.0 1.25 1.5 2.0}
-    ttk::label $style.material -text Material
-    ttk::combobox $style.surface -textvariable ::cndb::panel::surface -width 11 -state readonly \
-        -values [material list] -height 10
-    foreach widget [list $style.width $style.surface] {
-        bind $widget <<ComboboxSelected>> ::cndb::panel::applyAppearance
-    }
-    grid columnconfigure $style 3 -weight 1
-    grid $style.title $style.newtube $style.tube $style.beads $style.widthlabel $style.width \
-        $style.material $style.surface -padx 3 -sticky w
     set colors [ttk::frame $b.colors]
     grid $colors -columnspan 3 -sticky ew -pady {7 0}
     ttk::label $colors.title -text "Color by" -width 9 -font TkHeadingFont
@@ -182,12 +163,26 @@ proc ::cndb::panel::displayControls {b} {
         ttk::radiobutton $colors.[string tolower $mode] -text $name -value $mode \
             -variable ::cndb::panel::colorMode -command ::cndb::panel::applyAppearance
     }
+    # Track geometry belongs to the reader, so keep its overrides in one menu.
+    set m $colors.style.menu
+    ttk::menubutton $colors.style -text Style -menu $m
+    menu $m -tearoff 0
+    foreach name {NewTube Tube Beads} {
+        $m add radiobutton -label $name -value $name -variable ::cndb::panel::style -command ::cndb::panel::applyAppearance
+    }
+    $m add separator
+    foreach {key label choices} [list width Width {0.5 0.75 1.0 1.25 1.5 2.0} surface Material [material list]] {
+        $m add cascade -label $label -menu [menu $m.$key -tearoff 0]
+        foreach value $choices {
+            $m.$key add radiobutton -label $value -value $value -variable ::cndb::panel::$key -command ::cndb::panel::applyAppearance
+        }
+    }
     ttk::button $colors.fit -text Fit -width 5 -command ::cndb::panel::fit
     ttk::radiobutton $colors.track -text Track -value Track \
         -variable ::cndb::panel::colorMode -command ::cndb::tracks::restore
     ttk::button $colors.reset -text Reset -width 7 -command {::cndb::panel::applyAppearance 1}
     grid columnconfigure $colors 4 -weight 1
-    grid $colors.title $colors.index $colors.ab $colors.subtypes $colors.track $colors.fit $colors.reset \
+    grid $colors.title $colors.index $colors.ab $colors.subtypes $colors.track $colors.style $colors.fit $colors.reset \
         -padx 3 -sticky w
     ttk::frame $b.legend
     grid $b.legend -columnspan 3 -sticky ew -padx 3 -pady {7 0}

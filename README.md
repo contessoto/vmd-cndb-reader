@@ -1,7 +1,7 @@
 # CNDB and NDB reader for VMD 2
 
 This repository proposes an update to the `cndb` reader bundled with
-[VMD](https://www.ks.uiuc.edu/Research/vmd/). The 0.10 preview combines the
+[VMD](https://www.ks.uiuc.edu/Research/vmd/). The 0.11 preview combines the
 molfile reader and trajectory controls in one `cndbplugin.so`. Once VMD
 ships the integrated build, users need no separate installation, startup
 script or Python environment.
@@ -23,6 +23,14 @@ The main timeline counts the one frame held in memory.
 Opening a multi-trajectory file through the standard molfile dialog can
 produce a VMD read warning before the panel opens to ask for a selection.
 
+In **Source → ENCODE**, browse the bundled catalog or search by sample,
+sample and assembly (e.g. `A673_GRCh38`), file (`ENCFF837YND`) or ENCSR ID.
+Select a match and click **Load model**, then choose a replica and chromosome
+and click **Open**. Searching is offline. The catalog lists deposited models
+even when a source file has unreadable metadata, as observed for Calu3
+(`ENCFF577IVZ`).
+
+The **Style** menu groups the reader's geometry, width and material controls.
 The default is **NewTube** with **AOChalky** material and **Index** coloring.
 For a continuous chromosome the reader sets the CA backbone on that molecule
 and uses VMD 2.0b1's CustomNewTube with a cubic B-spline. The smoothed

@@ -98,3 +98,43 @@ def test_signal_preview_clipping_and_clear(launcher, tmp_path):
             error "Playback graphics not released"
         }
     """)
+
+
+def test_visible_track_material(launcher, tmp_path):
+    """Check the exported primitives, not just the hidden backbone's material."""
+    path = tmp_path / "chr1.cndb"
+    with h5py.File(path, "w") as hdf:
+        hdf["types"] = np.array(["A1", "A1", "B2"], dtype="S2")
+        hdf["1"] = np.array([[0, 0, 0], [1, 0, 0], [2, 1, 0]], dtype="f4")
+    run_vmd(launcher, tmp_path, str(path), r"""
+        axes location off
+        set m [::cndb::open $env(SOURCE)]
+        set ::cndb::panel::molecule $m
+        ::cndb::tracks::overlay $m [dict create levels {0 4 9} signals {0 4 9} chr chr1 label A nonzero 2]
+        proc checkMaterial {expected} {
+            display update
+            render Tachyon track.dat
+            set f [open track.dat r]
+            set scene [read $f]
+            close $f
+            set values [regexp -all -inline {Ambient [^ ]+ Diffuse ([^ ]+)} $scene]
+            if {![llength $values]} {error "No visible geometry"}
+            foreach {match diffuse} $values {
+                if {abs($diffuse - [lindex [material settings $expected] 2]) > 0.0001} {
+                    error "Expected $expected, got $match"
+                }
+            }
+        }
+        checkMaterial AOChalky
+        ::cndb::appearance $m -material Opaque
+        checkMaterial Opaque
+        ::cndb::appearance $m -material AOChalky
+        ::cndb::frame $m 0
+        checkMaterial AOChalky
+        set ::cndb::panel::playing 1
+        ::cndb::frame $m 0
+        checkMaterial AOChalky
+        set ::cndb::panel::playing 0
+        ::cndb::rgb::restoreStill $m
+        checkMaterial AOChalky
+    """)

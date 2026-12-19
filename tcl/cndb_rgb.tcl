@@ -1,5 +1,8 @@
 # A spheretube accepts RGB triples directly. Its graphics objects belong to
 # the source molecule and follow its transforms, visibility and lifetime.
+# VMD 2.0b1 uses the last graphics material for the entire molecule's
+# graphics display list. A trailing Opaque command overrides the track
+# itself, both for the still batch and for the playback markers.
 namespace eval ::cndb::rgb {
     variable handles
     variable colors
@@ -30,14 +33,14 @@ proc ::cndb::rgb::forget {m} {
 proc ::cndb::rgb::erase {m} {
     variable handles
     if {![info exists handles($m)]} {return}
-    lassign $handles($m) mat batch restore
+    lassign $handles($m) mat batch
     unset handles($m)
     if {![graphics $m exists $batch]} {return}
     # VMD 2.0b1 can free a deleted spheretube's buffers twice on a later
     # deletion. Replace it with a non-owning command before removing it.
     graphics $m replace $batch
-    graphics $m material Opaque
-    foreach id [list $batch $mat $restore] {graphics $m delete $id}
+    graphics $m color white
+    foreach id [list $batch $mat] {graphics $m delete $id}
 }
 
 # VMD 2.0b1 retains the temporary XYZ, radius and RGB arrays on each
@@ -158,7 +161,6 @@ proc ::cndb::rgb::motion {m visible geometry radius material} {
         incr pos
     }
     if {!$reuse} {
-        lappend moving($m) [graphics $m material Opaque]
         set selection($m) $ids
     }
     set current($m) [molinfo $m get frame]
@@ -225,17 +227,15 @@ proc ::cndb::rgb::paint {m {mode auto}} {
     }
     set material [dict get $cfg material]
     if {[info exists handles($m)] && [graphics $m exists [lindex $handles($m) 1]]} {
-        lassign $handles($m) mat batch restore
+        lassign $handles($m) mat batch
         graphics $m replace $mat
         graphics $m material $material
         graphics $m replace $batch
     } else {
         set mat [graphics $m material $material]
-        unset -nocomplain restore
     }
     set batch [graphics $m spheretube $xyz radii [lrepeat [llength $xyz] $radius] colors $rgb drawtubes 0 resolution 12]
-    if {![info exists restore]} {set restore [graphics $m material Opaque]}
-    set handles($m) [list $mat $batch $restore]
+    set handles($m) [list $mat $batch]
     set current($m) [molinfo $m get frame]
 }
 

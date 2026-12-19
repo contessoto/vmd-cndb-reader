@@ -185,29 +185,7 @@ reader, a local HTTP Range server, rendered bead colors and the GUI. Omit
 VMD_CNDB_TEST_APP="$PWD/build/VMD-CNDB.app" VMD_CNDB_TEST_GUI=1 python3 -m pytest -q tests
 ```
 
-## Data and limitations
+## License
 
-- CNDB supports root-level frames and grouped trajectories. Text NDB is
-  local only. Remote CNDB requires HTTP byte ranges with valid 206 responses.
-  Inspection and uncached seeks are synchronous and can be slow without a
-  usable embedded index. Regenerate the index after editing a trajectory,
-  since unchanged frame counts can hide stale entries.
-- Coordinates retain their stored units by default. Compartment labels are
-  in `type`. Genomic interval starts and ends map to `beta` and `occupancy`.
-  A includes A, A1 and A2. B includes B and B1 through B4. Other includes
-  unassigned sites. Filters change only the reader's representations. They
-  preserve user-added representations, coordinates and the camera.
-- Use the trajectory controls for missing observations. They hide sites
-  with three NaN coordinates and break the backbone at gaps. Select
-  `user > 0.5` when measuring or exporting a streamed frame or its snapshot
-  to exclude placeholders. Standard multi-frame loading requires finite
-  coordinates.
-
-## Credits and license
-
-Diego Enry Barreto Gomes developed VMD's original CNDB reader. This work builds
-on [vmd-michrom-cndb](https://github.com/angmr7/vmd-michrom-cndb/tree/b90fbb905b0e573bc90b0700810cae6e8b0e749d) by Angel
-Mendieta and contributors, with compatibility and streaming work by Vinicius
-Contessoto and the Center for Theoretical Biological Physics (CTBP).
 The reader is distributed under the [MIT License](LICENSE). VMD, its
 dependencies and the example data retain their own terms.

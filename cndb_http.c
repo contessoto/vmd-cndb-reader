@@ -1,4 +1,6 @@
-/* Read-only HTTP range transport for CNDB. Uses the host's HDF5 and libcurl. */
+/* Read-only HTTP range transport for CNDB. Uses the host's HDF5 and libcurl.
+ * The CNDB index read in cndb_index.c follows Jim Robinson's hdf5-indexer,
+ * which builds on Jonathan J. Helmus's pyfive. */
 #include "cndb_http.h"
 #if H5_VERSION_GE(1, 14, 0)
 #include <H5FDdevelop.h>

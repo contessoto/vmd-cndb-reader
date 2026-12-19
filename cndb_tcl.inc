@@ -434,5 +434,5 @@ VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
     state->gui = interp;
     panel_state = state;
   }
-  return Tcl_PkgProvide(interp, "cndb_native", "0.11");
+  return Tcl_PkgProvide(interp, "cndb_native", "0.10");
 }

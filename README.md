@@ -1,10 +1,13 @@
 # CNDB and NDB reader for VMD 2
 
 This repository proposes an update to the `cndb` reader bundled with
-[VMD](https://www.ks.uiuc.edu/Research/vmd/). The 0.11 preview combines the
+[VMD](https://www.ks.uiuc.edu/Research/vmd/). The 0.10 reader combines the
 molfile reader and trajectory controls in one `cndbplugin.so`. Once VMD
 ships the integrated build, users need no separate installation, startup
 script or Python environment.
+
+The `v0.10.0` tag follows approved updates to the 0.10 reader. Record the
+commit SHA when building VMD so the same source can be retrieved later.
 
 ## View a chromosome
 

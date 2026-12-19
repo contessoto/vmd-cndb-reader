@@ -41,7 +41,7 @@
 #endif
 
 #define CNDB_READER_NAME "cndb"
-#define CNDB_READER_MINOR 11
+#define CNDB_READER_MINOR 10
 
 typedef struct { char *key; off_t offset; } frame_t;
 typedef struct { long long start, end; char chain_id[8]; } ndb_site_t;

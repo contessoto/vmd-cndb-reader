@@ -21,7 +21,8 @@ proc ::cndb::alignment {m {mode ""} {reference 0}} {
         error "Choose a reference between 0 and [expr {$count-1}]."
     }
     set next [list $mode $ref]
-    if {$next eq $old} {return $old}
+    # An explicit Original selection must survive subsequent panel attaches.
+    if {$next eq $old} {set pose($m) $old; return $old}
     if {[::cndb::movie::busy]} {error "Finish the movie before changing alignment."}
     if {[info exists streams($m)]} {
         set pose($m) $next
@@ -46,6 +47,45 @@ proc ::cndb::posedBytes {frames i pose} {
     return [_align $mode [lindex $frames $i] [lindex $frames $ref]]
 }
 
+proc ::cndb::checkAlignmentSize {m count} {
+    if {12 * [molinfo $m get numatoms] * $count > 256*1024*1024} {
+        error "The reversible alignment copy exceeds 256 MiB. Open in the CNDB panel for streaming."
+    }
+}
+
+# File > New Molecule can attach the panel long before the file finishes
+# loading. Fit only newly received frames, before painting their RGB preview.
+proc ::cndb::extendAlignment {m} {
+    variable originalFrames
+    variable pose
+    variable extending
+    if {![info exists originalFrames($m)] || [info exists extending($m)]} {return}
+    set count [molinfo $m get numframes]
+    set first [llength $originalFrames($m)]
+    if {$count <= $first} {return}
+    set extending($m) 1
+    try {
+        checkAlignmentSize $m $count
+        lassign $pose($m) mode ref
+        set target [lindex $originalFrames($m) $ref]
+        for {set i $first} {$i < $count} {incr i} {
+            set raw [gettimestep $m $i]
+            rawtimestep $m [_align $mode $raw $target] -frame $i
+            lappend originalFrames($m) $raw
+        }
+    } on error {why} {
+        # Restore the fitted prefix without touching the new, unaligned tail.
+        # alignResident also protects any coordinates edited outside the panel.
+        if {[catch {
+            alignResident $m [llength $originalFrames($m)] $pose($m) {Original 0}
+            set pose($m) {Original 0}
+        } restore]} {append why " $restore"}
+        puts stderr "cndb: $why"
+    } finally {
+        unset extending($m)
+    }
+}
+
 # Preserve exact, unmodified bytes rather than undoing rotations with
 # another floating point transform. Never overwrite intervening atom edits.
 proc ::cndb::alignResident {m count old next} {
@@ -60,9 +100,7 @@ proc ::cndb::alignResident {m count old next} {
             }
         }
     } else {
-        if {12 * [molinfo $m get numatoms] * $count > 256*1024*1024} {
-            error "The reversible alignment copy exceeds 256 MiB. Open in the CNDB panel for streaming."
-        }
+        checkAlignmentSize $m $count
         set frames {}
         for {set i 0} {$i < $count} {incr i} {lappend frames [gettimestep $m $i]}
     }
@@ -82,8 +120,23 @@ proc ::cndb::alignResident {m count old next} {
 }
 
 namespace eval ::cndb::panel {
-    variable alignMode Original
+    variable alignMode {Center of mass}
     variable reference 0
+}
+
+# Apply display defaults once per trajectory. A bare Tcl read still returns
+# the stored coordinates, and an explicit choice (including Original) wins.
+proc ::cndb::panel::defaultAlignment {m data} {
+    if {[info exists ::cndb::pose($m)] || [dict get $data frames] < 2 ||
+        ![dict get $data observed] || [::cndb::movie::busy]} {return ""}
+    set ref 0
+    if {[dict exists $data firstObserved]} {set ref [dict get $data firstObserved]}
+    if {[catch {::cndb::alignment $m {Center of mass} $ref} why]} {
+        # In particular, do not retry an oversized resident backup on every seek.
+        set ::cndb::pose($m) {Original 0}
+        return "Showing original coordinates. $why"
+    }
+    return ""
 }
 
 proc ::cndb::panel::alignmentControls {avg} {

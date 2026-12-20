@@ -25,6 +25,42 @@ proc awaitState {condition} {
         pump
     }
 }
+# The test trajectory translates by one unit per axis and frame.
+proc checkDefaults {b m} {
+    if {[$b.playback.mode get] ne "Once" || $::cndb::panel::reverse ||
+        [$b.playback.first get] != 0 || [$b.playback.last get] != 19 ||
+        [$b.avg.mode get] ne "Center of mass" || [$b.avg.ref get] ne "0" ||
+        [::cndb::alignment $m] ne "{Center of mass} 0"} {error "Unexpected trajectory defaults"}
+    ::cndb::panel::seek 0
+    set atoms [atomselect $m all]
+    set center [measure center $atoms weight mass]
+    $b.nav.play invoke
+    for {set i 1} {$i <= 19} {incr i} {
+        if {$::cndb::panel::position != $i ||
+            [veclength [vecsub [measure center $atoms weight mass] $center]] > 1e-5} {
+            error "Drift or skipped frame at $i"
+        }
+        if {$i == 19} {break}
+        after cancel $::cndb::panel::pending
+        ::cndb::panel::playTick
+    }
+    if {$::cndb::panel::playing || $::cndb::panel::pending ne ""} {error "Once did not stop"}
+    $b.title.movie invoke
+    if {[$b.output.range.first get] != 0 || [$b.output.range.last get] != 19 ||
+        [$b.output.range.stride get] != 1} {error "Movie did not cover all frames"}
+    $b.title.source invoke
+    # The raw-coordinate checks below deliberately opt out of centering.
+    $b.avg.mode set Original
+    event generate $b.avg.mode <<ComboboxSelected>>
+    ::cndb::panel::attach $m
+    if {[::cndb::alignment $m] ne "Original 0" || [lindex [$atoms get x] 0] != 19} {
+        error "Lost the original coordinates or reset an explicit choice"
+    }
+    $atoms delete
+    ::cndb::panel::seek 0
+    pump
+}
+
 # Drive the scheduled callback without depending on desktop refresh speed.
 proc checkPanelPlayback {b} {
     upvar #0 ::cndb::panel::pending pending ::cndb::panel::position pos ::cndb::panel::playing playing
@@ -121,6 +157,7 @@ after 300 {
         set ::cndb::panel::source $env(CNDB)
         $b.inspect invoke
         set m $::cndb::panel::molecule
+        checkDefaults $b $m
         verifyStream $m 0
         if {[$b.nav.key cget -text] ne "Source ID   1"} {error "Lost source frame identifier"}
         # Native Trajectory > Trajectory Smoothing also drives a one-frame stream.
@@ -182,8 +219,14 @@ after 300 {
         # Ordinary File > New Molecule playback must not double-step.
         $b.release invoke
         mol delete $m
-        set resident [mol new $env(CNDB) waitfor all]
-        awaitState {$::cndb::panel::molecule == $resident && $::cndb::panel::resident}
+        set ::cndb::panel::playMode Ping-pong
+        set ::cndb::panel::reverse 1
+        # File > New Molecule may deliver the remaining frames after attach.
+        set resident [mol new $env(CNDB) waitfor 1]
+        awaitState {$::cndb::panel::molecule == $resident && $::cndb::panel::resident &&
+                    $::cndb::panel::last == 19}
+        if {[llength $::cndb::originalFrames($resident)] != 20} {error "Missing original frames"}
+        checkDefaults $b $resident
         animate goto start
         awaitState {[molinfo $resident get frame] == 0 && $::cndb::panel::position == 0}
         if {[$b.nav.key cget -text] ne "In memory"} {error "Lost resident source label"}

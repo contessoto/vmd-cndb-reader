@@ -76,6 +76,7 @@ proc ::cndb::frame {m pos} {
         set redraw 1
         if {[llength [molinfo list]] == 1} {display resetview}
         dict set infoByMol($m) fitted 1
+        dict set infoByMol($m) firstObserved [dict get $data position]
     }
     # Only cross the Tube/CPK boundary when the presence of gaps changes.
     if {$redraw && [info exists ::cndb::managed($m)]} {

@@ -560,14 +560,22 @@ proc ::cndb::panel::refresh {data} {
     # An asynchronous resident read grows the range. Follow the last
     # frame unless the user set a narrower bound on this trajectory.
     if {$rangeOwner != $molecule || $newLast < $last} {
+        if {$rangeOwner != $molecule} {
+            variable playMode
+            variable reverse
+            set playMode Once
+            set reverse 0
+        }
         set rangeOwner $molecule
         set playFirst 0
         set playLast $newLast
-    } elseif {$newLast != $last && $playLast eq $last} {
-        set playLast $newLast
+    } elseif {$newLast > $last} {
+        if {$playLast eq $last} {set playLast $newLast}
+        if {$::cndb::tools::last eq $last} {set ::cndb::tools::last $newLast}
     }
     set last $newLast
     set limit "of $last"
+    set alignmentWarning [defaultAlignment $molecule $data]
     syncAverage
     if {$resident} {
         set key "In memory"
@@ -598,7 +606,9 @@ proc ::cndb::panel::refresh {data} {
     $win.body.views.vmd state !disabled
     if {$::cndb::tools::busy} {::cndb::tools::lockNavigation}
     updateCount
-    if {$native && [dict get $data observed] < [dict get $data total]} {
+    if {$alignmentWarning ne ""} {
+        message $alignmentWarning 1
+    } elseif {$native && [dict get $data observed] < [dict get $data total]} {
         message "VMD selection: use user > 0.5 to hide missing sites. NewTube may join gaps."
     } elseif {[info exists ::cndb::rgb::moving($molecule)] && [info exists ::cndb::tracks::active($molecule)]} {
         message "Playback preview · Larger markers show stronger signal. Pause for full RGB."

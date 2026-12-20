@@ -160,8 +160,9 @@ temporary Tachyon scene. It can increase ray tracing time. Transparent
 materials, filtered selections and gaps retain the original geometry.
 VMD's direct render command still exports the interactive geometry.
 
-**Movie** shares these settings. Set **First** and **Last** (zero-based,
-inclusive) and **Step**, then choose one of the three **Movie output** modes.
+**Movie** shares these settings and defaults to the entire trajectory with
+step 1. Adjust **First** and **Last** (zero-based, inclusive) and **Step**
+as needed, then choose one of the three **Movie output** modes.
 
 - **Tachyon .dat only** is the default. Click **Export .dat only…** to save
   one scene per selected frame for a cluster. This mode skips local rendering
@@ -197,18 +198,21 @@ original CNDB trajectory on the worker.
 
 ## Play and align a trajectory
 
+The panel defaults to **Once**, forward, across the full trajectory.
 Set the preview speed (1–120 FPS), inclusive **From** and **to** positions,
 and **Once**, **Loop** or **Ping-pong**. **Reverse** changes direction.
 The panel advances one frame at a time. Network or rendering delays can
 lower the effective rate. Movie range, stride and output FPS are independent.
 
-**Align** defaults to **Original**. Set **Ref** to a zero-based frame position
-(default 0). **Center of mass** translates each frame so its center matches
-the reference. **RMSD** also rotates each frame to minimize the distances
+For multi-frame trajectories, the panel defaults to **Center of mass**.
+Each frame is translated to match the center of **Ref** (zero-based, default
+0). When the initial streamed frame is empty, the first nonempty frame viewed
+becomes the reference. **RMSD** also rotates each frame to minimize the distances
 between corresponding sites. The fit uses equally weighted sites observed
 in both frames, independent of the display filter. It needs at least three
-noncollinear sites and a unique rotation. Choose a different reference if
-the initial frame is empty. The Tcl equivalent is `::cndb::alignment $m RMSD 0`.
+noncollinear sites and a unique rotation. Standalone Tcl reads preserve the
+stored coordinates until alignment is requested, for example with
+`::cndb::alignment $m {Center of mass} 0`.
 
 The reader fits the raw frames **before** averaging. In a resident trajectory
 alignment temporarily updates VMD coordinates, keeping a byte-exact backup

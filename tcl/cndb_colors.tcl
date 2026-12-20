@@ -332,6 +332,7 @@ proc ::cndb::structure_changed {array m operation} {
 proc ::cndb::structure_ready {array m operation} {
     variable pending
     if {![info exists pending($m)]} {
+        if {[info exists ::tk_version]} {::cndb::extendAlignment $m}
         ::cndb::rgb::residentFrame $m
         if {[info exists ::tk_version]} {::cndb::panel::queueSync $m}
         return

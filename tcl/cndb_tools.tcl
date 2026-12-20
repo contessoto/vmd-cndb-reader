@@ -44,8 +44,8 @@ proc ::cndb::tools::page {name} {
             if {$newRange} {
                 variable first
                 variable last
-                set first $::cndb::panel::position
-                set last [expr {min($first+23,$::cndb::panel::last)}]
+                set first 0
+                set last $::cndb::panel::last
                 set newRange 0
             }
             grid $w.range
@@ -96,8 +96,8 @@ proc ::cndb::tools::sync {} {
     }
     set progress ""
     set ::cndb::tools::newRange 1
-    set first $::cndb::panel::position
-    set last [expr {min($first+23,$::cndb::panel::last)}]
+    set first 0
+    set last $::cndb::panel::last
     set stride 1
     ::cndb::tracks::sync
 }

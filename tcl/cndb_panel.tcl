@@ -458,6 +458,7 @@ proc ::cndb::panel::attach {m {fromPanel 0}} {
         $win.body.release configure -text "Keep frame"
     }
     firstView
+    defaultSmoothView
     syncAppearance
     refresh [currentStats]
     ::cndb::tools::sync

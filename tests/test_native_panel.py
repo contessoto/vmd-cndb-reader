@@ -57,8 +57,16 @@ if {[catch {
     update
     if {[$b.pair.chr cget -values] ne "chr7" ||
         $::cndb::panel::trajectory ne "replica10_chr7"} {error "Invalid replica pair"}
+    set original [display get rendermode]
+    set autoSmooth [expr {"GLSL" in [display get rendermodes] && $original in {Normal GLSL}}]
     $b.open invoke
     set m $::cndb::panel::molecule
+    if {$::cndb::panel::smoothView != $autoSmooth ||
+        ($autoSmooth && ([display get rendermode] ne "GLSL" ||
+            ![info exists ::cndb::rgb::indexPreview($m)] ||
+            [lindex $::cndb::rgb::colors($m) 0] ne [colorinfo rgb [colorinfo num]]))} {
+        error "Incorrect initial Smooth view or Index scale"
+    }
     if {[dict get [::cndb::stats $m] total] != 7} {error "Wrong molecule"}
     $b.title.tracks invoke
     update
@@ -196,10 +204,9 @@ if {[catch {
     }
     if {"GLSL" in [display get rendermodes]} {
         set menu $b.colors.style.menu
-        set original [display get rendermode]
         set scale [colorinfo scale method]
         set camera [molinfo $next get {rotate_matrix scale_matrix center_matrix}]
-        $menu invoke "Smooth view*"
+        if {!$autoSmooth} {$menu invoke "Smooth view*"}
         if {[display get rendermode] ne "GLSL" || ![info exists ::cndb::rgb::indexPreview($next)] ||
             [llength $::cndb::rgb::colors($next)] != 4 ||
             [lindex $::cndb::rgb::colors($next) 0] ne [colorinfo rgb [colorinfo num]]} {
@@ -218,6 +225,10 @@ if {[catch {
             [molinfo $next get {rotate_matrix scale_matrix center_matrix}] ne $camera ||
             [info exists ::cndb::rgb::indexPreview($next)] || ![mol showrep $next 0]} {
             error "Smooth view left scene changes"
+        }
+        ::cndb::panel::attach $next
+        if {$::cndb::panel::smoothView || [display get rendermode] ne $original} {
+            error "Attaching again ignored manual opt-out"
         }
         $menu invoke "Smooth view*"
         mol delete $next

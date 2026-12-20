@@ -7,6 +7,7 @@ namespace eval ::cndb::panel {
     variable scaleName ""
     variable initialized 0
     variable smoothView 0
+    variable preferSmooth 1
     variable previousMode ""
 }
 
@@ -22,7 +23,26 @@ proc ::cndb::panel::restoreDisplayMode {} {
     set previousMode ""
 }
 
+proc ::cndb::panel::supportsSmoothView {} {
+    return [expr {![catch {display get rendermodes} modes] && "GLSL" in $modes}]
+}
+
+# Apply the preference after firstView has chosen the Index scale. Leave
+# unrelated molecules and manually selected display modes alone.
+proc ::cndb::panel::defaultSmoothView {} {
+    variable smoothView
+    variable preferSmooth
+    if {!$preferSmooth || $smoothView || ![supportsSmoothView] ||
+        [display get rendermode] ni {Normal GLSL}} {return}
+    foreach m [molinfo list] {
+        if {![info exists ::cndb::managed($m)]} {return}
+    }
+    set smoothView 1
+    smoothScene
+}
+
 proc ::cndb::panel::smoothScene {} {
+    variable preferSmooth
     variable smoothView
     variable previousMode
     if {[::cndb::movie::busy]} {
@@ -42,6 +62,7 @@ proc ::cndb::panel::smoothScene {} {
     } else {
         restoreDisplayMode
     }
+    set preferSmooth $smoothView
     foreach m [array names ::cndb::managed] {
         if {$m in [molinfo list] && [dict get $::cndb::model($m) geometry] eq "CustomNewTube"} {
             ::cndb::draw $m
@@ -223,7 +244,7 @@ proc ::cndb::panel::displayControls {b} {
             $m.$key add radiobutton -label $value -value $value -variable ::cndb::panel::$key -command ::cndb::panel::applyAppearance
         }
     }
-    if {![catch {display get rendermodes} modes] && "GLSL" in $modes} {
+    if {[supportsSmoothView]} {
         $m add separator
         $m add checkbutton -label "Smooth view (GLSL, whole scene)" \
             -variable ::cndb::panel::smoothView -command ::cndb::panel::smoothScene

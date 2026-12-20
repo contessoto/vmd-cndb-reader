@@ -126,7 +126,7 @@ proc ::cndb::render::saveScene {path position width height skylight aa} {
         set out [file tempfile stage [file join [file dirname $path] .cndb.tmp]]
         fconfigure $out -translation binary
         puts $out "# CNDB trajectory position $position (zero-based)"
-        puts $out "# tachyon $name -fullshade -auto_skylight [expr {double($skylight)}] -aasamples $aa -res $width $height -format PPM -o [file rootname $name].ppm"
+        puts $out "# tachyon $name -fullshade -auto_skylight [expr {double($skylight)}] -aasamples $aa -res $width $height -format TARGA -o [file rootname $name].tga"
         set header 0
         while {[gets $in line] >= 0} {
             if {[string match "#*" $line] && ![string match "# Requires Tachyon*" $line]} {continue}
@@ -158,9 +158,11 @@ proc ::cndb::render::start {path width height skylight aa callback {input ""}} {
     if {$job ne ""} {error "A Tachyon render is already in progress."}
     validate $width $height $skylight $aa
     set dest [file normalize $path]
-    if {[string tolower [file extension $dest]] ne ".png" || [file isdirectory $dest] ||
+    set ext [string tolower [file extension $dest]]
+    set formats {.png PPM .ppm PPM .tga TARGA .bmp BMP}
+    if {![dict exists $formats $ext] || [file isdirectory $dest] ||
         ![file isdirectory [file dirname $dest]] || ![file writable [file dirname $dest]]} {
-        error "Choose a PNG filename in a writable directory."
+        error "Choose a TGA, BMP, PPM or PNG filename in a writable directory."
     }
     if {![llength $callback]} {error "A completion callback is required."}
     set binary [executable]
@@ -175,8 +177,11 @@ proc ::cndb::render::start {path width height skylight aa callback {input ""}} {
         } else {
             set input [file normalize $input]
         }
-        ::close [file tempfile ppm cndb.ppm]
-        lappend temporary $ppm
+        # Only PNG needs conversion. Stage native images alongside the final
+        # output for an atomic rename, including when exporting to a volume.
+        set template [expr {$ext eq ".png" ? "cndb.ppm" : [file join [file dirname $dest] .cndb$ext]}]
+        ::close [file tempfile raster $template]
+        lappend temporary $raster
 
         # This Tachyon build truncates -o at whitespace. Pass just the
         # generated basename, restoring VMD's working directory immediately.
@@ -188,14 +193,14 @@ proc ::cndb::render::start {path width height skylight aa callback {input ""}} {
             set threads [list -numthreads [expr {max(2,int(0.75*$count))}]]
         }
         set command [list | $binary $input {*}$threads -fullshade -auto_skylight [expr {double($skylight)}] \
-            -aasamples $aa -res $width $height -format PPM -o [file tail $ppm] 2>@1]
+            -aasamples $aa -res $width $height -format [dict get $formats $ext] -o [file tail $raster] 2>@1]
         set previous [pwd]
         try {
-            cd [file dirname $ppm]
+            cd [file dirname $raster]
             set pipe [::open $command r]
         } finally {cd $previous}
         fconfigure $pipe -blocking 0 -translation binary
-        set job [dict create pipe $pipe temporary $temporary ppm $ppm dest $dest width $width height $height \
+        set job [dict create pipe $pipe temporary $temporary raster $raster ext $ext dest $dest width $width height $height \
             callback $callback cancelled 0]
         fileevent $pipe readable [list ::cndb::render::drain $pipe]
     } on error {why opts} {
@@ -220,7 +225,21 @@ proc ::cndb::render::drain {pipe} {
     try {
         if {[dict get $job cancelled]} {error "Render cancelled"}
         if {$failed} {error "Tachyon failed. $reason"}
-        png [dict get $job ppm] $dest [dict get $job width] [dict get $job height]
+        set raster [dict get $job raster]
+        set width [dict get $job width]
+        set height [dict get $job height]
+        if {[dict get $job ext] eq ".png"} {
+            png $raster $dest $width $height
+        } else {
+            # The bundled Tachyon writes uncompressed 24-bit rasters.
+            switch -- [dict get $job ext] {
+                .tga {set size [expr {18 + 3*$width*$height}]}
+                .bmp {set size [expr {54 + ((3*$width + 3)/4)*4*$height}]}
+                .ppm {set size [expr {[string length "P6\n$width $height\n255\n"] + 3*$width*$height}]}
+            }
+            if {[file size $raster] != $size} {error "Incomplete Tachyon image."}
+            file rename -force -- $raster $dest
+        }
         set message $dest
         set ok 1
     } on error {why} {

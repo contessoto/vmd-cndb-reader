@@ -13,8 +13,8 @@ namespace eval ::cndb::tools {
     variable newRange 1
     variable fps 24
     variable mp4 0
-    variable renderPNG 1
-    variable saveDAT 0
+    variable outputMode dat
+    variable imageType TGA
     variable busy 0
     variable progress ""
     variable disabled {}
@@ -51,13 +51,12 @@ proc ::cndb::tools::page {name} {
             grid $w.range
             $w.title configure -text "Movie output"
             grid configure $w.title -columnspan 1
-            grid $w.png
-            grid $w.dat
+            foreach choice {dat images both} {grid $w.$choice}
             movieFormat
         } else {
-            grid remove $w.range $w.actions.mp4 $w.png $w.dat
+            grid remove $w.range $w.actions.mp4 $w.actions.format $w.actions.note $w.dat $w.images $w.both
             $w.title configure -text "Tachyon  ·  Full Shade  ·  Size in pixels"
-            grid configure $w.title -columnspan 3
+            grid configure $w.title -columnspan 4
             $w.actions.go configure -text "Save PNG…"
             $w.actions.go state !disabled
         }
@@ -68,19 +67,20 @@ proc ::cndb::tools::page {name} {
 }
 
 proc ::cndb::tools::movieFormat {} {
-    variable renderPNG
-    variable saveDAT
+    variable outputMode
+    variable imageType
     set w $::cndb::panel::win.body.output
-    if {!$renderPNG} {
-        grid remove $w.actions.mp4
-        $w.range.fps state disabled
-        $w.actions.go configure -text [expr {$saveDAT ? "Export .dat…" : "Select output"}]
+    set r $w.actions
+    if {$outputMode eq "dat"} {
+        grid remove $r.mp4 $r.format $w.range.lfps $w.range.fps
+        grid $r.note
+        $r.go configure -text "Export .dat only…"
     } else {
-        grid $w.actions.mp4
-        $w.range.fps state !disabled
-        $w.actions.go configure -text [expr {$saveDAT ? "Export PNG + .dat…" : "Export PNG…"}]
+        grid remove $r.note
+        foreach widget [list $r.format $r.mp4 $w.range.lfps $w.range.fps] {grid $widget}
+        set suffix [expr {$outputMode eq "both" ? " + .dat" : ""}]
+        $r.go configure -text "Export $imageType$suffix…"
     }
-    $w.actions.go state [expr {$renderPNG || $saveDAT ? "!disabled" : "disabled"}]
 }
 
 proc ::cndb::tools::sync {} {
@@ -161,12 +161,11 @@ proc ::cndb::tools::save {{path ""}} {
     variable stride
     variable fps
     variable mp4
-    variable renderPNG
-    variable saveDAT
+    variable outputMode
+    variable imageType
     variable progress
     set win $::cndb::panel::win
     if {$busy || $::cndb::panel::molecule < 0} {return}
-    if {$current eq "Movie" && !$renderPNG && !$saveDAT} {return}
     if {![::cndb::panel::commitAverage]} {return}
     ::cndb::panel::stop
     ::cndb::rgb::restoreStill $::cndb::panel::molecule
@@ -184,7 +183,7 @@ proc ::cndb::tools::save {{path ""}} {
         }
         if {$path eq ""} {return}
     }
-    set progress [expr {$current eq "Movie" && !$renderPNG ? "Preparing Tachyon scenes…" : "Rendering $width × $height…"}]
+    set progress [expr {$current eq "Movie" && $outputMode eq "dat" ? "Preparing Tachyon scenes…" : "Rendering $width × $height…"}]
     set busy 1
     disable $win.body
     $win.body.output.actions.cancel state !disabled
@@ -192,7 +191,7 @@ proc ::cndb::tools::save {{path ""}} {
     if {[catch {
         if {$current eq "Movie"} {
             set output [::cndb::movie::start $path $first $last $stride $fps $width $height $sky $aa \
-                $mp4 {set ::cndb::tools::progress} ::cndb::tools::done [expr {!$renderPNG}] $saveDAT]
+                $mp4 {set ::cndb::tools::progress} ::cndb::tools::done [expr {$outputMode eq "dat"}] [expr {$outputMode eq "both"}] $imageType]
         } else {
             set output $path
             ::cndb::render::start $path $width $height $sky $aa ::cndb::tools::done
@@ -218,15 +217,15 @@ proc ::cndb::tools::build {b} {
         grid remove $frame
     }
     ttk::label $w.title -text "Tachyon  ·  Full Shade  ·  Size in pixels" -font TkHeadingFont
-    ttk::checkbutton $w.png -text "Render PNG" -variable ::cndb::tools::renderPNG \
-        -command ::cndb::tools::movieFormat
-    ttk::checkbutton $w.dat -text "Save Tachyon .dat" -variable ::cndb::tools::saveDAT \
-        -command ::cndb::tools::movieFormat
-    grid $w.title $w.png $w.dat -sticky w -pady {0 5}
-    grid columnconfigure $w {0 1 2} -weight 1
+    foreach {mode label} {dat {Tachyon .dat only} images {Images only} both {Images + .dat}} {
+        ttk::radiobutton $w.$mode -text $label -variable ::cndb::tools::outputMode -value $mode \
+            -command ::cndb::tools::movieFormat
+    }
+    grid $w.title $w.dat $w.images $w.both -sticky w -pady {0 5}
+    grid columnconfigure $w {0 1 2 3} -weight 1
     foreach row {quality range actions} {
         ttk::frame $w.$row
-        grid $w.$row -columnspan 3 -sticky ew -pady 2
+        grid $w.$row -columnspan 4 -sticky ew -pady 2
     }
     foreach {row items} {quality {width Width 6 height Height 6 sky {Auto Skylight} 4 aa AA 4}
                           range {first First 6 last Last 6 stride Step 4 fps {Movie FPS} 4}} {
@@ -243,11 +242,17 @@ proc ::cndb::tools::build {b} {
     }
     set r $w.actions
     set mp4 [expr {[::cndb::movie::encoder] ne ""}]
+    ttk::label $r.note -text "One scene per frame. No rendering."
+    ttk::combobox $r.format -state readonly -values {TGA BMP PPM PNG} -width 5 \
+        -textvariable ::cndb::tools::imageType
+    bind $r.format <<ComboboxSelected>> ::cndb::tools::movieFormat
     ttk::checkbutton $r.mp4 -text "Also MP4" -variable ::cndb::tools::mp4
     if {!$mp4} {$r.mp4 configure -text "MP4 unavailable" -state disabled}
     ttk::label $r.status -textvariable ::cndb::tools::progress -wraplength 214
     ttk::button $r.cancel -text Cancel -state disabled -command ::cndb::tools::cancel
     ttk::button $r.go -command ::cndb::tools::save
-    grid columnconfigure $r 1 -weight 1
-    grid $r.mp4 $r.status $r.cancel $r.go -sticky ew -padx 2
+    grid columnconfigure $r 2 -weight 1
+    grid $r.format $r.mp4 $r.status $r.cancel $r.go -sticky ew -padx 2
+    grid $r.note -row 0 -column 0 -columnspan 2 -sticky w
+    grid remove $r.note
 }

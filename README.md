@@ -161,17 +161,21 @@ materials, filtered selections and gaps retain the original geometry.
 VMD's direct render command still exports the interactive geometry.
 
 **Movie** shares these settings. Set **First** and **Last** (zero-based,
-inclusive) and **Step**. Under **Movie output**, select either or both options.
+inclusive) and **Step**, then choose one of the three **Movie output** modes.
 
-- **Render PNG** renders each frame locally. **Also MP4** can encode the PNG
-  sequence at **Movie FPS** when FFmpeg with H.264 support is present.
-- **Save Tachyon .dat** saves one scene per frame. Leave **Render PNG**
-  unchecked to export scenes for a cluster without rendering locally.
-- With both checked, **Export PNG + .dat…** renders each saved scene and
-  keeps the matching pair in the same folder.
+- **Tachyon .dat only** is the default. Click **Export .dat only…** to save
+  one scene per selected frame for a cluster. This mode skips local rendering
+  and video encoding. The folder contains only numbered `.dat` files.
+- **Images only** renders one image per selected frame.
+- **Images + .dat** renders each saved scene and keeps the matching image
+  and scene together.
+
+Both image modes offer Targa (`.tga`, the default), BMP, PPM and PNG.
+**Also MP4** encodes the selected image format at **Movie FPS** when FFmpeg
+with H.264 support is present. **Snapshot** still saves a single PNG.
 
 Keep the view fixed during export. **Cancel** preserves completed files,
-including a saved scene if its PNG is still rendering. The reader returns
+including a saved scene if its image is still rendering. The reader returns
 to the original frame when export ends.
 
 Positions 10, 20 and 30 become `frame-000000.dat`,
@@ -182,10 +186,10 @@ assembling the rendered frames.
 Copy the folder to the cluster and run Tachyon from that directory.
 Each scene includes the camera, geometry, colors, resolution and antialiasing
 settings. The second line gives the command for that frame, including the
-Auto Skylight option. With the default settings, the first frame uses
+Auto Skylight option. This example command produces a Targa image on the cluster.
 
 ```sh
-tachyon frame-000000.dat -fullshade -auto_skylight 1.3 -aasamples 12 -res 1000 1000 -format PPM -o frame-000000.ppm
+tachyon frame-000000.dat -fullshade -auto_skylight 1.3 -aasamples 12 -res 1000 1000 -format TARGA -o frame-000000.tga
 ```
 
 Each frame can render independently without VMD, the reader or the

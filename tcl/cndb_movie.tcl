@@ -1,4 +1,4 @@
-# Export one frame at a time. Seek again only after the PNG or DAT is
+# Export one frame at a time. Seek again only after the image or DAT is
 # complete, so the VMD trajectory never accumulates frames.
 namespace eval ::cndb::movie {
     variable job
@@ -28,7 +28,7 @@ proc ::cndb::movie::encoder {} {
     return ""
 }
 
-proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done {datOnly 0} {keepDAT 0}} {
+proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done {datOnly 0} {keepDAT 0} {imageType PNG}} {
     variable job
     variable serial
     if {[busy]} {error "Another movie is already being rendered."}
@@ -50,12 +50,13 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     }
     set ffmpeg ""
     if {!$datOnly} {
+        if {$imageType ni {PNG TGA BMP PPM}} {error "Choose a supported image format."}
         set fps [string trim $fps]
         if {![regexp {^[0-9]+(\.[0-9]+)?$} $fps] || [scan $fps %f rate] != 1 ||
             $rate <= 0 || $rate >= Inf} {error "Enter a positive frame rate."}
         if {$makeMP4} {
             set ffmpeg [encoder]
-            if {$ffmpeg eq ""} {error "FFmpeg is unavailable. Choose a PNG sequence instead."}
+            if {$ffmpeg eq ""} {error "FFmpeg is unavailable. Choose an image sequence instead."}
         }
     }
     set stamp [clock format [clock seconds] -format %Y%m%d-%H%M%S]
@@ -70,7 +71,7 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     array set job [list id $id mol $m resident $::cndb::panel::resident original $original \
         dir $dir first $first stride $stride total [expr {1+($last-$first)/$stride}] count 0 \
         renderArgs [list $width $height $sky $aa] rate $fps ffmpeg $ffmpeg datOnly $datOnly \
-        keepDAT [expr {$datOnly || $keepDAT}] scenes 0 \
+        keepDAT [expr {$datOnly || $keepDAT}] scenes 0 imageType $imageType \
         progress $progress done $done phase seek cancelled 0]
     after 0 [list ::cndb::movie::advance $id]
     return $dir
@@ -131,7 +132,7 @@ proc ::cndb::movie::finish {ok message} {
     display update
     if {!$ok && [info exists job(partial)]} {catch {file delete -- $job(partial)}}
     set outputs {}
-    if {!$job(datOnly)} {lappend outputs "$job(count) PNG frames"}
+    if {!$job(datOnly)} {lappend outputs "$job(count) $job(imageType) frames"}
     if {$job(keepDAT)} {lappend outputs "$job(scenes) Tachyon .dat files"}
     append message " [join $outputs { and }] in $job(dir)"
     set callback $job(done)
@@ -153,7 +154,8 @@ proc ::cndb::movie::advance {id} {
     }
     set job(phase) seek
     set job(index) [expr {$job(first) + $job(count)*$job(stride)}]
-    set job(path) [file join $job(dir) [format frame-%06d.png $job(count)]]
+    set extension [expr {$job(datOnly) ? "dat" : [string tolower $job(imageType)]}]
+    set job(path) [file join $job(dir) [format frame-%06d.%s $job(count) $extension]]
     if {[catch {
         set action [expr {$job(datOnly) ? "Writing DAT" : "Rendering"}]
         {*}$job(progress) "$action [expr {$job(count)+1}] of $job(total)  ·  Frame $job(index)"
@@ -196,7 +198,7 @@ proc ::cndb::movie::rendered {id ok message} {
     if {$job(cancelled)} {finish 0 "Movie cancelled."; return}
     if {!$ok} {finish 0 $message; return}
     if {![file isfile $job(path)] || ![file size $job(path)]} {
-        finish 0 "No PNG was produced for frame $job(index)."
+        finish 0 "No $job(imageType) image was produced for frame $job(index)."
         return
     }
     incr job(count)
@@ -208,7 +210,7 @@ proc ::cndb::movie::encode {id} {
     {*}$job(progress) "Encoding $job(count) frames at $job(rate) fps…"
     if {$job(cancelled)} {after 0 [list ::cndb::movie::advance $id]; return}
     set job(partial) [file join $job(dir) movie.partial.mp4]
-    set pattern [file join [string map {% %%} $job(dir)] frame-%06d.png]
+    set pattern [file join [string map {% %%} $job(dir)] frame-%06d.[string tolower $job(imageType)]]
     # Only the MP4 is padded to even dimensions for H.264 compatibility.
     set argv [list $job(ffmpeg) -hide_banner -loglevel error -nostats -stdin -n \
         -framerate $job(rate) -start_number 0 -i $pattern -frames:v $job(count) \

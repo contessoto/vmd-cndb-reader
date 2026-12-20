@@ -17,7 +17,7 @@ proc exportAndWait {b m name {cancel 0}} {
     if {$::cndb::tools::current eq "Movie"} {file mkdir $path}
     set output [::cndb::tools::save $path]
     if {!$::cndb::tools::busy || $output eq ""} {error "Start failed: $::cndb::panel::status"}
-    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse output.png output.dat} {
+    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse output.images output.both output.dat output.actions.format} {
         if {![$b.$w instate disabled]} {error "$w active during export"}
     }
     if {$cancel} {after 0 [list $b.output.actions.cancel invoke]}
@@ -88,9 +88,20 @@ if {[catch {
 
     $b.title.movie invoke
     update
-    if {![winfo ismapped $b.output.range] || ![winfo ismapped $b.output.actions.mp4]} {
+    set actions $b.output.actions
+    if {![$b.output.dat instate selected] || ![winfo ismapped $actions.note] ||
+        [winfo ismapped $actions.format] || [winfo ismapped $actions.mp4] ||
+        [winfo ismapped $b.output.range.fps] || [$actions.go cget -text] ne "Export .dat only…"} {
+        error "Movie must start in scene-only mode"
+    }
+    $b.output.images invoke
+    update
+    if {![winfo ismapped $b.output.range] || ![winfo ismapped $actions.mp4] ||
+        ![winfo ismapped $actions.format] || [$actions.format get] ne "TGA"} {
         error "Missing movie controls"
     }
+    $actions.format set PNG
+    event generate $actions.format <<ComboboxSelected>>
     foreach {key value} {first 0 last 4 stride 2 fps 6} {
         $b.output.range.$key delete 0 end
         $b.output.range.$key insert 0 $value
@@ -106,10 +117,9 @@ if {[catch {
         exportAndWait $b $m video
     }
     set camera [molinfo $m get {rotate_matrix scale_matrix center_matrix global_matrix}]
-    if {![$b.output.png instate selected] || [$b.output.dat instate selected]} {error "Movie defaults"}
-    $b.output.dat invoke
+    $b.output.both invoke
     update
-    if {![winfo ismapped $b.output.png] || ![winfo ismapped $b.output.dat] ||
+    if {![winfo ismapped $b.output.images] || ![winfo ismapped $b.output.dat] ||
         [$b.output.actions.go cget -text] ne "Export PNG + .dat…"} {error "Combined controls"}
     set prepared 0
     proc countScene {cmd op} {incr ::prepared}
@@ -127,13 +137,19 @@ if {[catch {
     if {![string match "*0 PNG frames and 1 Tachyon .dat*" $::cndb::panel::status]} {
         error "Lost scene during cancellation: $::cndb::panel::status"
     }
-    $b.output.png invoke
-    $b.output.dat invoke
-    if {![$b.output.actions.go instate disabled]} {error "Export enabled without an output"}
+    foreach format {TGA BMP PPM} {
+        if {$format ne "TGA"} {
+            $b.output.images invoke
+            set ::cndb::tools::mp4 0
+        }
+        $actions.format set $format
+        event generate $actions.format <<ComboboxSelected>>
+        exportAndWait $b $m "native $format"
+    }
     $b.output.dat invoke
     update
     if {![winfo ismapped $b.output.dat] || [winfo ismapped $b.output.actions.mp4] ||
-        ![$b.output.range.fps instate disabled]} {error "DAT controls"}
+        [winfo ismapped $b.output.range.fps] || [winfo ismapped $actions.format]} {error "DAT controls"}
     # A scene export must work without a renderer, encoder or valid FPS.
     set ::cndb::tools::fps ""
     set renderer [open renderer-path.txt w]
@@ -161,13 +177,13 @@ if {[catch {
     rename ::savedEncoder ::cndb::movie::encoder
     $b.title.snapshot invoke
     update
-    if {[winfo ismapped $b.output.dat] || [winfo ismapped $b.output.png]} {error "Movie option leaked into Snapshot"}
+    if {[winfo ismapped $b.output.dat] || [winfo ismapped $b.output.images]} {error "Movie option leaked into Snapshot"}
     $b.title.movie invoke
-    $b.output.png invoke
-    $b.output.dat invoke
+    if {![$b.output.dat instate selected]} {error "Lost DAT selection"}
+    $b.output.images invoke
     update
-    if {![winfo ismapped $b.output.actions.mp4] || [$b.output.range.fps instate disabled]} {
-        error "PNG controls did not return"
+    if {![winfo ismapped $b.output.actions.mp4] || ![winfo ismapped $b.output.range.fps]} {
+        error "Image controls did not return"
     }
     puts $resultFile EXPORT_PASS
 } why]} {puts $resultFile "EXPORT_ERROR $why $::errorInfo"}
@@ -225,6 +241,16 @@ def test_native_export(tmp_path, launcher):
         assert movie.read_bytes()[4:8] == b"ftyp"
         assert len(list(movie.parent.glob("frame-*.png"))) == 3
 
+    for fmt in ("TGA", "BMP", "PPM"):
+        native, = (tmp_path / f"native {fmt}").glob("CNDB-*")
+        assert not list(native.glob("*.png"))
+        assert len(list(native.glob("*.dat"))) == (3 if fmt == "TGA" else 0)
+        assert (native / "movie.mp4").exists() == (fmt == "TGA" and (tmp_path / "video").exists())
+        for frame in frames:
+            with image.open(native / frame.with_suffix("." + fmt.lower()).name) as raster:
+                assert raster.format == fmt and raster.size == (192, 160)
+                assert np.abs(np.asarray(raster, dtype=float) - read_png(frame)).mean() < 3.0
+
     scenes, = (tmp_path / "cluster scenes").glob("CNDB-*")
     both, = (tmp_path / "both formats").glob("CNDB-*")
     assert len(list(both.glob("*.png"))) == len(list(both.glob("*.dat"))) == 3
@@ -256,10 +282,10 @@ def test_native_export(tmp_path, launcher):
         (folder / path.name).write_bytes(path.read_bytes())
         subprocess.run([renderer, *command[2:]], cwd=folder, check=True, timeout=25,
                        capture_output=True)
-        with image.open(folder / path.with_suffix(".ppm").name) as ppm:
+        with image.open(folder / path.with_suffix(".tga").name) as targa:
             original = read_png(frames[i])
-            assert ppm.size == (192, 160)
-            assert np.abs(np.asarray(ppm, dtype=float) - original).mean() < 3.0
+            assert targa.size == (192, 160)
+            assert np.abs(np.asarray(targa, dtype=float) - original).mean() < 3.0
 
 
 def test_truncated_scene_is_not_published(launcher, tmp_path):
@@ -345,7 +371,7 @@ def test_movie_rounds_every_visible_chromosome_and_restores_after_cancel(tmp_pat
         foreach cancel {0 1} {
             # Drive the render and cleanup phases without starting FFmpeg.
             array set ::cndb::movie::job [list id 1 mol $a phase render original 0 done done \
-                count 1 total 1 dir [pwd] resident 0 ffmpeg "" datOnly 0 keepDAT 0 cancelled 0]
+                count 1 total 1 dir [pwd] resident 0 ffmpeg "" datOnly 0 keepDAT 0 imageType PNG cancelled 0]
             saveScene movie-$cancel.dat
             ::cndb::frame $a 1
             saveScene next-$cancel.dat

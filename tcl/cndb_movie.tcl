@@ -28,7 +28,7 @@ proc ::cndb::movie::encoder {} {
     return ""
 }
 
-proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done {datOnly 0}} {
+proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done {datOnly 0} {keepDAT 0}} {
     variable job
     variable serial
     if {[busy]} {error "Another movie is already being rendered."}
@@ -70,6 +70,7 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     array set job [list id $id mol $m resident $::cndb::panel::resident original $original \
         dir $dir first $first stride $stride total [expr {1+($last-$first)/$stride}] count 0 \
         renderArgs [list $width $height $sky $aa] rate $fps ffmpeg $ffmpeg datOnly $datOnly \
+        keepDAT [expr {$datOnly || $keepDAT}] scenes 0 \
         progress $progress done $done phase seek cancelled 0]
     after 0 [list ::cndb::movie::advance $id]
     return $dir
@@ -129,13 +130,10 @@ proc ::cndb::movie::finish {ok message} {
     }
     display update
     if {!$ok && [info exists job(partial)]} {catch {file delete -- $job(partial)}}
-    if {$job(datOnly)} {
-        append message " $job(count) Tachyon .dat files in $job(dir)"
-    } elseif {$ok && $job(ffmpeg) ne ""} {
-        append message " $job(count) PNG frames saved alongside it."
-    } else {
-        append message " $job(count) PNG frames in $job(dir)"
-    }
+    set outputs {}
+    if {!$job(datOnly)} {lappend outputs "$job(count) PNG frames"}
+    if {$job(keepDAT)} {lappend outputs "$job(scenes) Tachyon .dat files"}
+    append message " [join $outputs { and }] in $job(dir)"
     set callback $job(done)
     array unset job
     {*}$callback $ok $message
@@ -155,8 +153,7 @@ proc ::cndb::movie::advance {id} {
     }
     set job(phase) seek
     set job(index) [expr {$job(first) + $job(count)*$job(stride)}]
-    set ext [expr {$job(datOnly) ? "dat" : "png"}]
-    set job(path) [file join $job(dir) [format frame-%06d.%s $job(count) $ext]]
+    set job(path) [file join $job(dir) [format frame-%06d.png $job(count)]]
     if {[catch {
         set action [expr {$job(datOnly) ? "Writing DAT" : "Rendering"}]
         {*}$job(progress) "$action [expr {$job(count)+1}] of $job(total)  ·  Frame $job(index)"
@@ -175,14 +172,19 @@ proc ::cndb::movie::capture {id} {
             [dict get [::cndb::panel::currentStats] position] != $job(index)} {
             error "The selected molecule or frame changed during export."
         }
-        if {$job(datOnly)} {
+        set scene ""
+        if {$job(keepDAT)} {
             set job(phase) write
-            ::cndb::render::saveScene $job(path) $job(index) {*}$job(renderArgs)
+            set scene [file rootname $job(path)].dat
+            ::cndb::render::saveScene $scene $job(index) {*}$job(renderArgs)
+            incr job(scenes)
+        }
+        if {$job(datOnly)} {
             incr job(count)
             after 0 [list ::cndb::movie::advance $id]
         } else {
             set job(phase) render
-            ::cndb::render::start $job(path) {*}$job(renderArgs) [list ::cndb::movie::rendered $id]
+            ::cndb::render::start $job(path) {*}$job(renderArgs) [list ::cndb::movie::rendered $id] $scene
         }
     } why]} {finish 0 $why}
 }

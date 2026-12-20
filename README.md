@@ -160,16 +160,21 @@ temporary Tachyon scene. It can increase ray tracing time. Transparent
 materials, filtered selections and gaps retain the original geometry.
 VMD's direct render command still exports the interactive geometry.
 
-**Movie** shares these settings. Enter the first and last positions
-(zero-based, inclusive), step and frames per second. **Export frames**
-creates a new folder containing the PNG sequence. **Also MP4** is available
-when FFmpeg with H.264 support is present. Keep the view fixed while
-rendering. **Cancel** preserves completed files. The reader returns to
-the original frame when export ends.
+**Movie** shares these settings. Set **First** and **Last** (zero-based,
+inclusive) and **Step**. Under **Movie output**, select either or both options.
 
-For cluster rendering, select **Movie → Tachyon .dat only**, set **First**,
-**Last** and **Step**, then click **Export .dat…**. The new folder contains
-only scene files. Positions 10, 20 and 30 become `frame-000000.dat`,
+- **Render PNG** renders each frame locally. **Also MP4** can encode the PNG
+  sequence at **Movie FPS** when FFmpeg with H.264 support is present.
+- **Save Tachyon .dat** saves one scene per frame. Leave **Render PNG**
+  unchecked to export scenes for a cluster without rendering locally.
+- With both checked, **Export PNG + .dat…** renders each saved scene and
+  keeps the matching pair in the same folder.
+
+Keep the view fixed during export. **Cancel** preserves completed files,
+including a saved scene if its PNG is still rendering. The reader returns
+to the original frame when export ends.
+
+Positions 10, 20 and 30 become `frame-000000.dat`,
 `frame-000001.dat` and `frame-000002.dat`. The first line of each file
 records its original zero-based position. You can set FPS later when
 assembling the rendered frames.

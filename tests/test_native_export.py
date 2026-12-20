@@ -17,7 +17,7 @@ proc exportAndWait {b m name {cancel 0}} {
     if {$::cndb::tools::current eq "Movie"} {file mkdir $path}
     set output [::cndb::tools::save $path]
     if {!$::cndb::tools::busy || $output eq ""} {error "Start failed: $::cndb::panel::status"}
-    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse output.dat} {
+    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse output.png output.dat} {
         if {![$b.$w instate disabled]} {error "$w active during export"}
     }
     if {$cancel} {after 0 [list $b.output.actions.cancel invoke]}
@@ -106,6 +106,30 @@ if {[catch {
         exportAndWait $b $m video
     }
     set camera [molinfo $m get {rotate_matrix scale_matrix center_matrix global_matrix}]
+    if {![$b.output.png instate selected] || [$b.output.dat instate selected]} {error "Movie defaults"}
+    $b.output.dat invoke
+    update
+    if {![winfo ismapped $b.output.png] || ![winfo ismapped $b.output.dat] ||
+        [$b.output.actions.go cget -text] ne "Export PNG + .dat…"} {error "Combined controls"}
+    set prepared 0
+    proc countScene {cmd op} {incr ::prepared}
+    trace add execution ::cndb::render::prepareScene enter countScene
+    exportAndWait $b $m "both formats"
+    trace remove execution ::cndb::render::prepareScene enter countScene
+    if {$prepared != 3 || ![string match "*3 PNG frames and 3 Tachyon .dat*" $::cndb::panel::status]} {
+        error "Combined output $prepared: $::cndb::panel::status"
+    }
+    # Cancel once the DAT exists and the renderer has started.
+    proc cancelRender {cmd resultCode result op} {after 0 ::cndb::tools::cancel}
+    trace add execution ::cndb::render::start leave cancelRender
+    exportAndWait $b $m "both cancelled"
+    trace remove execution ::cndb::render::start leave cancelRender
+    if {![string match "*0 PNG frames and 1 Tachyon .dat*" $::cndb::panel::status]} {
+        error "Lost scene during cancellation: $::cndb::panel::status"
+    }
+    $b.output.png invoke
+    $b.output.dat invoke
+    if {![$b.output.actions.go instate disabled]} {error "Export enabled without an output"}
     $b.output.dat invoke
     update
     if {![winfo ismapped $b.output.dat] || [winfo ismapped $b.output.actions.mp4] ||
@@ -137,8 +161,9 @@ if {[catch {
     rename ::savedEncoder ::cndb::movie::encoder
     $b.title.snapshot invoke
     update
-    if {[winfo ismapped $b.output.dat]} {error "Movie option leaked into Snapshot"}
+    if {[winfo ismapped $b.output.dat] || [winfo ismapped $b.output.png]} {error "Movie option leaked into Snapshot"}
     $b.title.movie invoke
+    $b.output.png invoke
     $b.output.dat invoke
     update
     if {![winfo ismapped $b.output.actions.mp4] || [$b.output.range.fps instate disabled]} {
@@ -187,6 +212,7 @@ def test_native_export(tmp_path, launcher):
     still = read_png(tmp_path / "single frame.png")
     frames = sorted((tmp_path / "sequence").glob("CNDB-*/frame-*.png"))
     assert len(frames) == 3 and not list((tmp_path / "sequence").rglob("*.mp4")), log.read_text()
+    assert not list((tmp_path / "sequence").rglob("*.dat"))
     # Geometry distinguishes real seeks from sampling noise on a stale scene.
     first, middle, last = map(read_png, frames)
     for rgb in (still, first, middle, last):
@@ -200,6 +226,12 @@ def test_native_export(tmp_path, launcher):
         assert len(list(movie.parent.glob("frame-*.png"))) == 3
 
     scenes, = (tmp_path / "cluster scenes").glob("CNDB-*")
+    both, = (tmp_path / "both formats").glob("CNDB-*")
+    assert len(list(both.glob("*.png"))) == len(list(both.glob("*.dat"))) == 3
+    assert (both / "movie.mp4").exists() == (tmp_path / "video").exists()
+    cancelled, = (tmp_path / "both cancelled").glob("CNDB-*")
+    assert [p.name for p in cancelled.iterdir()] == ["frame-000000.dat"]
+    assert (cancelled / "frame-000000.dat").read_bytes() == (both / "frame-000000.dat").read_bytes()
     assert sorted(p.name for p in scenes.iterdir()) == [f"frame-{i:06d}.dat" for i in range(3)]
     assert not any(p.is_file() for p in (tmp_path / "datcancel").rglob("*"))
     incomplete, = (tmp_path / "interrupted").glob("CNDB-*")
@@ -207,6 +239,9 @@ def test_native_export(tmp_path, launcher):
     renderer = Path((tmp_path / "renderer-path.txt").read_text().strip())
     for i, path in enumerate(sorted(scenes.iterdir())):
         data = path.read_text()
+        assert data == (both / path.name).read_text()
+        combined = read_png(both / path.with_suffix(".png").name)
+        assert np.abs(combined.astype(float) - read_png(frames[i])).mean() < 3.0
         assert data.startswith(f"# CNDB trajectory position {2*i} (zero-based)\n")
         assert "Resolution 192 160\n" in data and "Antialiasing 2\n" in data
         assert "Shader_Mode Full\n" in data and data.rstrip().endswith("End_Scene")
@@ -310,7 +345,7 @@ def test_movie_rounds_every_visible_chromosome_and_restores_after_cancel(tmp_pat
         foreach cancel {0 1} {
             # Drive the render and cleanup phases without starting FFmpeg.
             array set ::cndb::movie::job [list id 1 mol $a phase render original 0 done done \
-                count 1 total 1 dir [pwd] resident 0 ffmpeg "" datOnly 0 cancelled 0]
+                count 1 total 1 dir [pwd] resident 0 ffmpeg "" datOnly 0 keepDAT 0 cancelled 0]
             saveScene movie-$cancel.dat
             ::cndb::frame $a 1
             saveScene next-$cancel.dat

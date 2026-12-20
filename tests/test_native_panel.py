@@ -269,7 +269,8 @@ if {[catch {
     puts $resultFile PANEL_PASS
 } why]} {puts $resultFile "PANEL_ERROR $why $::errorInfo"}
 close $resultFile
-quit
+# Allow pending FLTK window notifications to run before quitting VMD.
+after 750 quit
 }
 """
 

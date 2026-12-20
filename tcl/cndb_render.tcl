@@ -153,7 +153,7 @@ proc ::cndb::render::saveScene {path position width height skylight aa} {
     }
 }
 
-proc ::cndb::render::start {path width height skylight aa callback} {
+proc ::cndb::render::start {path width height skylight aa callback {input ""}} {
     variable job
     if {$job ne ""} {error "A Tachyon render is already in progress."}
     validate $width $height $skylight $aa
@@ -164,10 +164,19 @@ proc ::cndb::render::start {path width height skylight aa callback} {
     }
     if {![llength $callback]} {error "A completion callback is required."}
     set binary [executable]
+    set temporary {}
     try {
-        ::close [file tempfile scene cndb.dat]
+        # Combined output renders the exact file just saved. Never include
+        # that file in cleanup, including on cancellation or renderer errors.
+        if {$input eq ""} {
+            ::close [file tempfile input cndb.dat]
+            lappend temporary $input
+            prepareScene $input $width $height
+        } else {
+            set input [file normalize $input]
+        }
         ::close [file tempfile ppm cndb.ppm]
-        prepareScene $scene $width $height
+        lappend temporary $ppm
 
         # This Tachyon build truncates -o at whitespace. Pass just the
         # generated basename, restoring VMD's working directory immediately.
@@ -178,7 +187,7 @@ proc ::cndb::render::start {path width height skylight aa callback} {
             [string is integer -strict $count] && $count > 2} {
             set threads [list -numthreads [expr {max(2,int(0.75*$count))}]]
         }
-        set command [list | $binary $scene {*}$threads -fullshade -auto_skylight [expr {double($skylight)}] \
+        set command [list | $binary $input {*}$threads -fullshade -auto_skylight [expr {double($skylight)}] \
             -aasamples $aa -res $width $height -format PPM -o [file tail $ppm] 2>@1]
         set previous [pwd]
         try {
@@ -186,14 +195,13 @@ proc ::cndb::render::start {path width height skylight aa callback} {
             set pipe [::open $command r]
         } finally {cd $previous}
         fconfigure $pipe -blocking 0 -translation binary
-        set job [dict create pipe $pipe scene $scene ppm $ppm dest $dest width $width height $height \
+        set job [dict create pipe $pipe temporary $temporary ppm $ppm dest $dest width $width height $height \
             callback $callback cancelled 0]
         fileevent $pipe readable [list ::cndb::render::drain $pipe]
     } on error {why opts} {
         set job {}
         if {[info exists pipe]} {catch {::close $pipe}}
-        if {[info exists scene]} {catch {file delete -- $scene}}
-        if {[info exists ppm]} {catch {file delete -- $ppm}}
+        foreach file $temporary {catch {file delete -- $file}}
         return -options $opts $why
     }
 }
@@ -218,7 +226,7 @@ proc ::cndb::render::drain {pipe} {
     } on error {why} {
         set message $why
     } finally {
-        catch {file delete -- [dict get $job scene] [dict get $job ppm]}
+        foreach file [dict get $job temporary] {catch {file delete -- $file}}
         set job {}
     }
     {*}$callback $ok $message

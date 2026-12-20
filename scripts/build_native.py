@@ -76,7 +76,7 @@ def install_reader(binary, app):
 
 def embed_controls(directory):
     scripts = ["cndb_native.tcl", "cndb_colors.tcl", "cndb_display.tcl",
-               "cndb_render.tcl", "cndb_movie.tcl", "cndb_gradient.tcl", "cndb_tracks.tcl", "cndb_rgb.tcl",
+               "cndb_round.tcl", "cndb_render.tcl", "cndb_movie.tcl", "cndb_gradient.tcl", "cndb_tracks.tcl", "cndb_rgb.tcl",
                "cndb_catalog.tcl", "cndb_tools.tcl", "cndb_panel.tcl"]
     source = "\n".join((ROOT / "tcl" / name).read_text() for name in scripts)
     catalog = (ROOT / "data" / "encode-tracks.tsv").read_bytes()

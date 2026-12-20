@@ -118,6 +118,7 @@ proc ::cndb::render::start {path width height skylight aa callback} {
         ::close [file tempfile scene cndb.dat]
         ::close [file tempfile ppm cndb.ppm]
         ::cndb::rgb::exportScene $scene
+        roundTubes $scene
         fitScene $scene $width $height
 
         # This Tachyon build truncates -o at whitespace. Pass just the

@@ -146,3 +146,56 @@ def test_singleton_and_unbonded_chains(launcher, tmp_path, sites, bonds):
         export_scene chains
     """)
     check_broken_backbone(tmp_path / "chains.dat", sites, bonds)
+
+
+def test_snapshot_rounds_bends_and_preserves_real_gaps(launcher, tmp_path):
+    path = tmp_path / "hairpin.cndb"
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, .25, 0],
+                    [1, .25, 0], [0, .25, 0]], dtype="f4")
+    with h5py.File(path, "w") as f:
+        f["types"] = np.array(["A1"] * 3 + ["B1"] * 3, dtype="S2")
+        f["1"] = xyz
+        xyz[2:4] = np.nan
+        f["2"] = xyz
+    run_vmd(launcher, tmp_path, str(path), EXPORT + r"""
+        set m [::cndb::open $env(SOURCE)]
+        set sites [atomselect $m all]
+        set coords [$sites get {x y z}]
+        proc checkExport {tag} {
+            ::cndb::rgb::exportScene $tag.dat
+            file copy $tag.dat $tag.orig
+            ::cndb::render::roundTubes $tag.dat
+        }
+        checkExport index
+        ::cndb::appearance $m -material Transparent
+        checkExport transparent
+        ::cndb::appearance $m -material AOChalky
+        set d [dict create levels {0 3 9 9 3 0} signals {0 3 9 9 3 0} chr chr1 label A nonzero 4]
+        ::cndb::tracks::overlay $m $d
+        set mark [graphics $m sphere {4 0 0} radius 0.1]
+        checkExport track
+        if {[$sites get {x y z}] ne $coords || ![graphics $m exists $mark]} {error "Scene changed"}
+        ::cndb::compartment $m A
+        checkExport filtered
+        ::cndb::compartment $m All
+        ::cndb::frame $m 1
+        checkExport gap
+        $sites delete
+    """)
+    for tag in ("index", "track"):
+        old = (tmp_path / f"{tag}.orig").read_text()
+        new = (tmp_path / f"{tag}.dat").read_text()
+        assert "VertexArray" in old and "VertexArray" not in new
+        prefix = old.split("VertexArray")[0]
+        assert new.startswith(prefix)
+        new = new[len(prefix):]
+        centers = re.findall(r"Sphere\n  Center (.*)\n  Rad", new)
+        segments = re.findall(r"FCylinder\n  Base (.*)\n  Apex (.*)\n", new)
+        assert segments and segments == list(zip(centers, centers[1:]))
+        radii = np.array(re.findall(r"  Rad (\S+)", new), dtype=float)
+        assert len(radii) == len(segments) + len(centers)
+        assert radii.min() > 0 and np.ptp(radii) == 0
+        original_colors = set(old.split("\nColors\n")[1].split("\nTexture\n")[0].splitlines())
+        assert original_colors == set(re.findall(r" Color (.*) TexFunc 0", new.split("End_Scene")[0]))
+    for tag in ("gap", "filtered", "transparent"):
+        assert (tmp_path / f"{tag}.orig").read_bytes() == (tmp_path / f"{tag}.dat").read_bytes()

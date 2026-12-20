@@ -121,10 +121,12 @@ can use one selection per type and a separate bond representation.
 Tachyon Full Shade. The defaults are 1000 × 1000 pixels, Auto Skylight 1.3
 and 12 antialiasing samples. Enter a different size or quality directly
 in the panel. The camera and VMD display dimensions stay unchanged.
-For a complete NewTube backbone the panel exports the native mesh and
-assigns its vertex colors in the temporary Tachyon file. VMD's own direct
-render command exports the interactive geometry. With filtered or missing
-sites the panel keeps the same gap-safe geometry as the preview.
+For a complete, opaque NewTube backbone, the panel follows the center
+of each ring in the exported VMD mesh and joins segments with round caps.
+This prevents dark creases at sharp turns. The conversion affects only the
+temporary Tachyon scene. It can increase ray tracing time. Transparent
+materials, filtered selections and gaps retain the original geometry.
+VMD's direct render command still exports the interactive geometry.
 
 **Movie** shares these settings. Enter the first and last positions
 (zero-based, inclusive), step and frames per second. **Export frames**
@@ -144,7 +146,7 @@ The snapshot and movie controls restore the full gradient before export.
 This avoids repeated calls to the VMD 2.0b1 Tcl spheretube command, which
 retains temporary arrays. Individual full-color redraws, including manual
 seeks, can still increase memory use on that build. Movie export of a
-complete NewTube chain uses the mesh directly. The viewport can temporarily
+complete NewTube chain uses the same rounded joins as snapshots. The viewport can temporarily
 show Index colors while the exported frames use the selected colors.
 
 Try [ENCODE file ENCFF161DID](https://www.encodeproject.org/files/ENCFF161DID/)

@@ -1,5 +1,6 @@
 """Exercise the bundled Snapshot and Movie pages using VMD's real Tk event loop."""
 import os
+from pathlib import Path
 import subprocess
 
 import h5py
@@ -16,7 +17,7 @@ proc exportAndWait {b m name {cancel 0}} {
     if {$::cndb::tools::current eq "Movie"} {file mkdir $path}
     set output [::cndb::tools::save $path]
     if {!$::cndb::tools::busy || $output eq ""} {error "Start failed: $::cndb::panel::status"}
-    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse} {
+    foreach w {nav.next avg.mode avg.radius avg.ref playback.fps playback.mode playback.reverse output.dat} {
         if {![$b.$w instate disabled]} {error "$w active during export"}
     }
     if {$cancel} {after 0 [list $b.output.actions.cancel invoke]}
@@ -104,6 +105,45 @@ if {[catch {
         $b.output.actions.mp4 invoke
         exportAndWait $b $m video
     }
+    set camera [molinfo $m get {rotate_matrix scale_matrix center_matrix global_matrix}]
+    $b.output.dat invoke
+    update
+    if {![winfo ismapped $b.output.dat] || [winfo ismapped $b.output.actions.mp4] ||
+        ![$b.output.range.fps instate disabled]} {error "DAT controls"}
+    # A scene export must work without a renderer, encoder or valid FPS.
+    set ::cndb::tools::fps ""
+    set renderer [open renderer-path.txt w]
+    puts $renderer [::cndb::render::executable]
+    close $renderer
+    rename ::cndb::render::executable ::savedRenderer
+    rename ::cndb::movie::encoder ::savedEncoder
+    exportAndWait $b $m "cluster scenes"
+    if {![string match "*3 Tachyon .dat files*" $::cndb::panel::status] ||
+        [molinfo $m get {rotate_matrix scale_matrix center_matrix global_matrix}] ne $camera} {
+        error "DAT export failed: $::cndb::panel::status"
+    }
+    exportAndWait $b $m datcancel 1
+    # Interrupt the next scene after one frame has been safely published.
+    proc failSecond {command op} {
+        if {[lindex $command 2] == 2} {error "simulated scene failure"}
+    }
+    trace add execution ::cndb::render::saveScene enter failSecond
+    exportAndWait $b $m interrupted
+    trace remove execution ::cndb::render::saveScene enter failSecond
+    if {![string match "*simulated scene failure*1 Tachyon .dat*" $::cndb::panel::status]} {
+        error "Incorrect progress on failure"
+    }
+    rename ::savedRenderer ::cndb::render::executable
+    rename ::savedEncoder ::cndb::movie::encoder
+    $b.title.snapshot invoke
+    update
+    if {[winfo ismapped $b.output.dat]} {error "Movie option leaked into Snapshot"}
+    $b.title.movie invoke
+    $b.output.dat invoke
+    update
+    if {![winfo ismapped $b.output.actions.mp4] || [$b.output.range.fps instate disabled]} {
+        error "PNG controls did not return"
+    }
     puts $resultFile EXPORT_PASS
 } why]} {puts $resultFile "EXPORT_ERROR $why $::errorInfo"}
 close $resultFile
@@ -158,6 +198,49 @@ def test_native_export(tmp_path, launcher):
         movie, = (tmp_path / "video").glob("CNDB-*/movie.mp4")
         assert movie.read_bytes()[4:8] == b"ftyp"
         assert len(list(movie.parent.glob("frame-*.png"))) == 3
+
+    scenes, = (tmp_path / "cluster scenes").glob("CNDB-*")
+    assert sorted(p.name for p in scenes.iterdir()) == [f"frame-{i:06d}.dat" for i in range(3)]
+    assert not any(p.is_file() for p in (tmp_path / "datcancel").rglob("*"))
+    incomplete, = (tmp_path / "interrupted").glob("CNDB-*")
+    assert [p.name for p in incomplete.iterdir()] == ["frame-000000.dat"]
+    renderer = Path((tmp_path / "renderer-path.txt").read_text().strip())
+    for i, path in enumerate(sorted(scenes.iterdir())):
+        data = path.read_text()
+        assert data.startswith(f"# CNDB trajectory position {2*i} (zero-based)\n")
+        assert "Resolution 192 160\n" in data and "Antialiasing 2\n" in data
+        assert "Shader_Mode Full\n" in data and data.rstrip().endswith("End_Scene")
+        assert "FCylinder\n" in data and str(tmp_path) not in data
+        command = data.splitlines()[1].split()
+        assert command[:3] == ["#", "tachyon", path.name]
+        assert command[3:8] == ["-fullshade", "-auto_skylight", "1.3", "-aasamples", "2"]
+        # VMD has exited. Render each file in a separate directory and
+        # compare the track and camera against the local PNG sequence.
+        folder = tmp_path / f"worker-{i}"
+        folder.mkdir()
+        (folder / path.name).write_bytes(path.read_bytes())
+        subprocess.run([renderer, *command[2:]], cwd=folder, check=True, timeout=25,
+                       capture_output=True)
+        with image.open(folder / path.with_suffix(".ppm").name) as ppm:
+            original = read_png(frames[i])
+            assert ppm.size == (192, 160)
+            assert np.abs(np.asarray(ppm, dtype=float) - original).mean() < 3.0
+
+
+def test_truncated_scene_is_not_published(launcher, tmp_path):
+    path = make_scene(tmp_path)
+    run_vmd(launcher, tmp_path, str(path), r"""
+        rename ::cndb::rgb::exportScene ::originalExporter
+        proc ::cndb::rgb::exportScene {scene} {
+            set out [::open $scene w]
+            puts $out "Begin_Scene\nResolution 100 100\nCamera\n  Zoom 0.333333\nEnd_Camera"
+            close $out
+        }
+        file mkdir scenes
+        if {![catch {::cndb::render::saveScene scenes/frame-000000.dat 0 100 100 1.3 12} why]
+            || $why ne "Incomplete Tachyon scene."} {error "Unexpected result $why"}
+    """)
+    assert not list((tmp_path / "scenes").iterdir())
 
 
 def test_native_scale_matches_index_during_motion_and_snapshot(tmp_path, launcher):
@@ -227,7 +310,7 @@ def test_movie_rounds_every_visible_chromosome_and_restores_after_cancel(tmp_pat
         foreach cancel {0 1} {
             # Drive the render and cleanup phases without starting FFmpeg.
             array set ::cndb::movie::job [list id 1 mol $a phase render original 0 done done \
-                count 1 total 1 dir [pwd] resident 0 ffmpeg "" cancelled 0]
+                count 1 total 1 dir [pwd] resident 0 ffmpeg "" datOnly 0 cancelled 0]
             saveScene movie-$cancel.dat
             ::cndb::frame $a 1
             saveScene next-$cancel.dat

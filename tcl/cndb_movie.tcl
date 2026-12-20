@@ -1,5 +1,5 @@
-# Render one frame at a time. The next seek is scheduled only after the
-# previous PNG is complete, so the VMD trajectory never accumulates frames.
+# Export one frame at a time. Seek again only after the PNG or DAT is
+# complete, so the VMD trajectory never accumulates frames.
 namespace eval ::cndb::movie {
     variable job
     variable serial 0
@@ -28,7 +28,7 @@ proc ::cndb::movie::encoder {} {
     return ""
 }
 
-proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done} {
+proc ::cndb::movie::start {folder first last stride fps width height sky aa makeMP4 progress done {datOnly 0}} {
     variable job
     variable serial
     if {[busy]} {error "Another movie is already being rendered."}
@@ -48,13 +48,15 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     if {$first > $last || $last > $maxFrame || $stride < 1} {
         error "Select frames from 0 to $maxFrame in ascending order with a positive stride."
     }
-    set fps [string trim $fps]
-    if {![regexp {^[0-9]+(\.[0-9]+)?$} $fps] || [scan $fps %f rate] != 1 ||
-        $rate <= 0 || $rate >= Inf} {error "Enter a positive frame rate."}
     set ffmpeg ""
-    if {$makeMP4} {
-        set ffmpeg [encoder]
-        if {$ffmpeg eq ""} {error "FFmpeg is unavailable. Choose a PNG sequence instead."}
+    if {!$datOnly} {
+        set fps [string trim $fps]
+        if {![regexp {^[0-9]+(\.[0-9]+)?$} $fps] || [scan $fps %f rate] != 1 ||
+            $rate <= 0 || $rate >= Inf} {error "Enter a positive frame rate."}
+        if {$makeMP4} {
+            set ffmpeg [encoder]
+            if {$ffmpeg eq ""} {error "FFmpeg is unavailable. Choose a PNG sequence instead."}
+        }
     }
     set stamp [clock format [clock seconds] -format %Y%m%d-%H%M%S]
     set base [file join [file normalize $folder] CNDB-$stamp]
@@ -67,7 +69,7 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     set id [incr serial]
     array set job [list id $id mol $m resident $::cndb::panel::resident original $original \
         dir $dir first $first stride $stride total [expr {1+($last-$first)/$stride}] count 0 \
-        renderArgs [list $width $height $sky $aa] rate $fps ffmpeg $ffmpeg \
+        renderArgs [list $width $height $sky $aa] rate $fps ffmpeg $ffmpeg datOnly $datOnly \
         progress $progress done $done phase seek cancelled 0]
     after 0 [list ::cndb::movie::advance $id]
     return $dir
@@ -127,7 +129,9 @@ proc ::cndb::movie::finish {ok message} {
     }
     display update
     if {!$ok && [info exists job(partial)]} {catch {file delete -- $job(partial)}}
-    if {$ok && $job(ffmpeg) ne ""} {
+    if {$job(datOnly)} {
+        append message " $job(count) Tachyon .dat files in $job(dir)"
+    } elseif {$ok && $job(ffmpeg) ne ""} {
         append message " $job(count) PNG frames saved alongside it."
     } else {
         append message " $job(count) PNG frames in $job(dir)"
@@ -151,9 +155,11 @@ proc ::cndb::movie::advance {id} {
     }
     set job(phase) seek
     set job(index) [expr {$job(first) + $job(count)*$job(stride)}]
-    set job(path) [file join $job(dir) [format frame-%06d.png $job(count)]]
+    set ext [expr {$job(datOnly) ? "dat" : "png"}]
+    set job(path) [file join $job(dir) [format frame-%06d.%s $job(count) $ext]]
     if {[catch {
-        {*}$job(progress) "Rendering [expr {$job(count)+1}] of $job(total)  ·  Frame $job(index)"
+        set action [expr {$job(datOnly) ? "Writing DAT" : "Rendering"}]
+        {*}$job(progress) "$action [expr {$job(count)+1}] of $job(total)  ·  Frame $job(index)"
         if {!$job(cancelled)} {seek $job(index)}
     } why]} {finish 0 $why; return}
     # Let VMD finish any coalesced UI updates before exporting its scene.
@@ -169,8 +175,15 @@ proc ::cndb::movie::capture {id} {
             [dict get [::cndb::panel::currentStats] position] != $job(index)} {
             error "The selected molecule or frame changed during export."
         }
-        set job(phase) render
-        ::cndb::render::start $job(path) {*}$job(renderArgs) [list ::cndb::movie::rendered $id]
+        if {$job(datOnly)} {
+            set job(phase) write
+            ::cndb::render::saveScene $job(path) $job(index) {*}$job(renderArgs)
+            incr job(count)
+            after 0 [list ::cndb::movie::advance $id]
+        } else {
+            set job(phase) render
+            ::cndb::render::start $job(path) {*}$job(renderArgs) [list ::cndb::movie::rendered $id]
+        }
     } why]} {finish 0 $why}
 }
 

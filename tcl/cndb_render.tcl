@@ -103,6 +103,56 @@ proc ::cndb::render::png {ppm dest width height} {
     }
 }
 
+# Keep the VMD mesh, track gradients, rounded joins and camera identical
+# for local rendering and standalone scenes.
+proc ::cndb::render::prepareScene {scene width height} {
+    ::cndb::rgb::exportScene $scene
+    roundTubes $scene
+    fitScene $scene $width $height
+}
+
+# VMD writes viewport defaults into the scene. For a portable file, put
+# the requested resolution and samples in the header. Auto Skylight is a
+# command-line option, so include the exact invocation as a comment.
+proc ::cndb::render::saveScene {path position width height skylight aa} {
+    set name [file tail $path]
+    try {
+        ::close [file tempfile scene cndb.dat]
+        prepareScene $scene $width $height
+        set in [::open $scene rb]
+        ::seek $in [expr {max(0,[file size $scene]-128)}] start
+        if {![regexp {(^|\n)End_Scene\s*$} [read $in]]} {error "Incomplete Tachyon scene."}
+        ::seek $in 0 start
+        set out [file tempfile stage [file join [file dirname $path] .cndb.tmp]]
+        fconfigure $out -translation binary
+        puts $out "# CNDB trajectory position $position (zero-based)"
+        puts $out "# tachyon $name -fullshade -auto_skylight [expr {double($skylight)}] -aasamples $aa -res $width $height -format PPM -o [file rootname $name].ppm"
+        set header 0
+        while {[gets $in line] >= 0} {
+            if {[string match "#*" $line] && ![string match "# Requires Tachyon*" $line]} {continue}
+            switch -- [lindex $line 0] {
+                Resolution {set line "Resolution $width $height"; set header 1}
+                Shader_Mode {set line "Shader_Mode Full"}
+                Antialiasing {set line "  Antialiasing $aa"}
+                End_Camera {break}
+            }
+            puts $out $line
+        }
+        if {!$header || [eof $in]} {error "Incomplete Tachyon camera."}
+        puts $out $line
+        fcopy $in $out
+        ::close $out
+        unset out
+        file rename -- $stage $path
+        unset stage
+    } finally {
+        if {[info exists in]} {catch {::close $in}}
+        if {[info exists out]} {catch {::close $out}}
+        if {[info exists stage]} {catch {file delete -- $stage}}
+        if {[info exists scene]} {catch {file delete -- $scene}}
+    }
+}
+
 proc ::cndb::render::start {path width height skylight aa callback} {
     variable job
     if {$job ne ""} {error "A Tachyon render is already in progress."}
@@ -117,9 +167,7 @@ proc ::cndb::render::start {path width height skylight aa callback} {
     try {
         ::close [file tempfile scene cndb.dat]
         ::close [file tempfile ppm cndb.ppm]
-        ::cndb::rgb::exportScene $scene
-        roundTubes $scene
-        fitScene $scene $width $height
+        prepareScene $scene $width $height
 
         # This Tachyon build truncates -o at whitespace. Pass just the
         # generated basename, restoring VMD's working directory immediately.

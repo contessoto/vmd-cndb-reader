@@ -13,6 +13,7 @@ namespace eval ::cndb::tools {
     variable newRange 1
     variable fps 24
     variable mp4 0
+    variable datOnly 0
     variable busy 0
     variable progress ""
     variable disabled {}
@@ -47,16 +48,30 @@ proc ::cndb::tools::page {name} {
                 set newRange 0
             }
             grid $w.range
-            grid $w.actions.mp4
-            $w.actions.go configure -text "Export frames…"
+            grid $w.dat
+            movieFormat
         } else {
-            grid remove $w.range $w.actions.mp4
+            grid remove $w.range $w.actions.mp4 $w.dat
             $w.actions.go configure -text "Save PNG…"
         }
         grid $w
     }
     set current $name
     set ::cndb::tools::selected $name
+}
+
+proc ::cndb::tools::movieFormat {} {
+    variable datOnly
+    set w $::cndb::panel::win.body.output
+    if {$datOnly} {
+        grid remove $w.actions.mp4
+        $w.range.fps state disabled
+        $w.actions.go configure -text "Export .dat…"
+    } else {
+        grid $w.actions.mp4
+        $w.range.fps state !disabled
+        $w.actions.go configure -text "Export frames…"
+    }
 }
 
 proc ::cndb::tools::sync {} {
@@ -137,6 +152,7 @@ proc ::cndb::tools::save {{path ""}} {
     variable stride
     variable fps
     variable mp4
+    variable datOnly
     variable progress
     set win $::cndb::panel::win
     if {$busy || $::cndb::panel::molecule < 0} {return}
@@ -157,7 +173,7 @@ proc ::cndb::tools::save {{path ""}} {
         }
         if {$path eq ""} {return}
     }
-    set progress "Rendering $width × $height…"
+    set progress [expr {$current eq "Movie" && $datOnly ? "Preparing Tachyon scenes…" : "Rendering $width × $height…"}]
     set busy 1
     disable $win.body
     $win.body.output.actions.cancel state !disabled
@@ -165,7 +181,7 @@ proc ::cndb::tools::save {{path ""}} {
     if {[catch {
         if {$current eq "Movie"} {
             set output [::cndb::movie::start $path $first $last $stride $fps $width $height $sky $aa \
-                $mp4 {set ::cndb::tools::progress} ::cndb::tools::done]
+                $mp4 {set ::cndb::tools::progress} ::cndb::tools::done $datOnly]
         } else {
             set output $path
             ::cndb::render::start $path $width $height $sky $aa ::cndb::tools::done
@@ -191,11 +207,14 @@ proc ::cndb::tools::build {b} {
         grid remove $frame
     }
     ttk::label $w.title -text "Tachyon  ·  Full Shade  ·  Size in pixels" -font TkHeadingFont
-    grid $w.title -sticky w -pady {0 5}
+    ttk::checkbutton $w.dat -text "Tachyon .dat only" -variable ::cndb::tools::datOnly \
+        -command ::cndb::tools::movieFormat
+    grid $w.title $w.dat -sticky w -pady {0 5}
+    grid configure $w.dat -sticky e
     grid columnconfigure $w 0 -weight 1
     foreach row {quality range actions} {
         ttk::frame $w.$row
-        grid $w.$row -sticky ew -pady 2
+        grid $w.$row -columnspan 2 -sticky ew -pady 2
     }
     foreach {row items} {quality {width Width 6 height Height 6 sky {Auto Skylight} 4 aa AA 4}
                           range {first First 6 last Last 6 stride Step 4 fps {Movie FPS} 4}} {

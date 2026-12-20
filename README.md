@@ -164,8 +164,27 @@ VMD's direct render command still exports the interactive geometry.
 (zero-based, inclusive), step and frames per second. **Export frames**
 creates a new folder containing the PNG sequence. **Also MP4** is available
 when FFmpeg with H.264 support is present. Keep the view fixed while
-rendering. **Cancel** preserves completed images. The reader returns to
+rendering. **Cancel** preserves completed files. The reader returns to
 the original frame when export ends.
+
+For cluster rendering, select **Movie → Tachyon .dat only**, set **First**,
+**Last** and **Step**, then click **Export .dat…**. The new folder contains
+only scene files. Positions 10, 20 and 30 become `frame-000000.dat`,
+`frame-000001.dat` and `frame-000002.dat`. The first line of each file
+records its original zero-based position. You can set FPS later when
+assembling the rendered frames.
+
+Copy the folder to the cluster and run Tachyon from that directory.
+Each scene includes the camera, geometry, colors, resolution and antialiasing
+settings. The second line gives the command for that frame, including the
+Auto Skylight option. With the default settings, the first frame uses
+
+```sh
+tachyon frame-000000.dat -fullshade -auto_skylight 1.3 -aasamples 12 -res 1000 1000 -format PPM -o frame-000000.ppm
+```
+
+Each frame can render independently without VMD, the reader or the
+original CNDB trajectory on the worker.
 
 ## Play and align a trajectory
 

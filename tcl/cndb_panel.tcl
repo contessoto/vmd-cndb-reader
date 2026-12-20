@@ -101,6 +101,10 @@ proc ::cndb::panel::onTransport {args} {
     variable suppressMain
     variable molecule
     variable resident
+    if {[regexp {^mol smoothrep ([0-9]+) ([0-9]+) ([0-9]+)$} $::vmd_logfile -> m rep r]} {
+        after idle [list ::cndb::panel::averageChanged $m $rep $r]
+        return
+    }
     if {$suppressMain || $resident || $molecule < 0 || $::cndb::tools::busy} {return}
     switch -exact -- $::vmd_logfile {
         "animate forward" {set action forward}
@@ -420,7 +424,7 @@ proc ::cndb::panel::selectActive {} {
 proc ::cndb::panel::showControls {enabled} {
     variable win
     variable known
-    foreach widget {rule active release seek nav colors legend views details} {
+    foreach widget {rule active release seek nav avg colors legend views details} {
         if {$enabled || ([dict size $known] && $widget in {rule active release})} {
             grid $win.body.$widget
         } else {
@@ -536,6 +540,7 @@ proc ::cndb::panel::refresh {data} {
     set slider $position
     set last [expr {[dict get $data frames] - 1}]
     set limit "of $last"
+    syncAverage
     if {$resident} {
         set key "In memory"
     } else {
@@ -759,6 +764,18 @@ proc ::cndb::panel::show {} {
     ttk::button $nav.go -text Go -width 4 -command {::cndb::panel::navigate 0}
     ttk::label $nav.key -textvariable ::cndb::panel::key -anchor e
     grid $nav.previous $nav.play $nav.next $nav.frame $nav.entry $nav.limit $nav.go $nav.key -padx 2 -sticky ew
+    set avg [ttk::frame $b.avg]
+    grid $avg -columnspan 3 -sticky ew -pady {6 0}
+    ttk::label $avg.label -text "Smoothing" -font TkHeadingFont
+    ttk::label $avg.sign -text "±"
+    ttk::spinbox $avg.radius -from 0 -to 100 -width 4 -justify right \
+        -textvariable ::cndb::panel::radius -command {::cndb::panel::applyAverage $::cndb::panel::molecule $::cndb::panel::radius}
+    bind $avg.radius <Return> {::cndb::panel::applyAverage $::cndb::panel::molecule $::cndb::panel::radius}
+    bind $avg.radius <FocusIn> ::cndb::panel::stop
+    ttk::label $avg.unit -text "frames"
+    ttk::label $avg.summary -textvariable ::cndb::panel::averageLabel
+    pack $avg.label $avg.sign $avg.radius $avg.unit -side left -padx 4
+    pack $avg.summary -side right -padx 4
     displayControls $b
     set views [ttk::frame $b.views]
     grid $views -columnspan 3 -sticky ew -pady {8 0}

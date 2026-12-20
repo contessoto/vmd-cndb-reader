@@ -80,7 +80,7 @@ proc ::cndb::tools::sync {} {
 
 proc ::cndb::tools::lockNavigation {} {
     set b $::cndb::panel::win.body
-    foreach key {release seek nav.previous nav.next nav.play nav.entry nav.go
+    foreach key {release seek nav.previous nav.next nav.play nav.entry nav.go avg.radius
                  views.all views.a views.b views.other} {
         $b.$key state disabled
     }
@@ -91,7 +91,7 @@ proc ::cndb::tools::disable {w} {
     foreach child [winfo children $w] {
         if {[winfo class $child] eq "TFrame"} {
             disable $child
-        } elseif {[winfo class $child] in {TButton TMenubutton TCombobox TRadiobutton TEntry TScale TCheckbutton}
+        } elseif {[winfo class $child] in {TButton TMenubutton TCombobox TRadiobutton TEntry TSpinbox TScale TCheckbutton}
                   && [winfo name $child] ne "cancel" && [$child instate !disabled]} {
             lappend disabled $child
             $child state disabled

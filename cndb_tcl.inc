@@ -58,6 +58,9 @@ typedef struct {
   handle_t *reader;
   source_t *source;
   float *coords;
+  /* Consecutive windows reuse every frame except the new leading edge. */
+  float *window;
+  int slots, cached[201];
 } session_t;
 
 static int tcl_error(Tcl_Interp *interp, const char *message) {
@@ -173,6 +176,7 @@ static void release_session(ClientData data) {
   close_reader(session->reader);
   source_release(session->source);
   free(session->coords);
+  free(session->window);
   free(session);
 }
 
@@ -230,18 +234,13 @@ static Tcl_Obj *transfer_stats(session_t *session) {
   return result;
 }
 
-static int stream_position(Tcl_Interp *interp, session_t *session, int pos) {
-  handle_t *h = session->reader;
-  if (pos < 0 || pos >= h->nf) return tcl_error(interp, "Frame position out of range");
-  float *coords = session->coords;
+static int read_scaled(Tcl_Interp *interp, handle_t *h, int pos, float *coords) {
   frame_t *frame = h->frames + pos;
   int rc;
   H5E_BEGIN_TRY {
     rc = h->text ? text_frame(h, frame->offset, coords, 0) : load_coordinates(h, frame->key, coords);
   } H5E_END_TRY;
   if (rc < 0) return tcl_error(interp, "Cannot read frame or its topology changed");
-  int count = 0;
-  double center[3] = {0, 0, 0};
   for (int i = 0; i < h->n; i++) {
     float *xyz = coords + (size_t)i * 3;
     if (isnan(xyz[0]) && isnan(xyz[1]) && isnan(xyz[2])) continue;
@@ -249,8 +248,76 @@ static int stream_position(Tcl_Interp *interp, session_t *session, int pos) {
       xyz[k] = (float)(xyz[k] * h->scale);
       if (!isfinite(xyz[k]))
         return tcl_error(interp, "Partial or invalid site. Only complete NaN triplets denote missing sites.");
-      center[k] += xyz[k];
     }
+  }
+  return TCL_OK;
+}
+
+/* Match VMD smoothrep: a symmetric window with the endpoint repeated
+ * outside the trajectory. Never substitute the placeholder centroid for
+ * missing data or resurrect an unobserved site in the displayed frame. */
+static int window_coordinates(Tcl_Interp *interp, session_t *s, int pos, int radius) {
+  handle_t *h = s->reader;
+  int slots = radius ? 2 * radius + 1 : 0;
+  if (slots > h->nf) slots = h->nf;
+  size_t stride = (size_t)h->n * 3;
+  if (slots != s->slots) {
+    if (slots && stride > (64u * 1024 * 1024) / sizeof(float) / slots)
+      return tcl_error(interp, "Smoothing exceeds 64 MiB. Choose fewer neighboring frames.");
+    free(s->window);
+    s->slots = 0;
+    s->window = slots ? malloc(stride * slots * sizeof(float)) : NULL;
+    if (slots && !s->window) return tcl_error(interp, "Cannot allocate smoothing window");
+    s->slots = slots;
+    for (int i = 0; i < slots; i++) s->cached[i] = -1;
+  }
+  if (!slots) return read_scaled(interp, h, pos, s->coords);
+
+  int first = pos > radius ? pos - radius : 0;
+  int last = radius < h->nf - pos ? pos + radius : h->nf - 1;
+  const float *frames[201];
+  int weights[201];
+  for (int j = first; j <= last; j++) {
+    int slot = j % slots;
+    float *xyz = s->window + stride * slot;
+    if (s->cached[slot] != j) {
+      s->cached[slot] = -1;
+      if (read_scaled(interp, h, j, xyz) != TCL_OK) return TCL_ERROR;
+      s->cached[slot] = j;
+    }
+    frames[j-first] = xyz;
+    weights[j-first] = 1 + (j == 0 ? radius - pos : 0)
+                         + (j == h->nf-1 ? radius - (j-pos) : 0);
+  }
+  for (size_t i = 0; i < stride; i += 3) {
+    if (isnan(frames[pos-first][i])) {
+      for (int k = 0; k < 3; k++) s->coords[i+k] = NAN;
+      continue;
+    }
+    double sum[3] = {0};
+    int count = 0;
+    for (int j = 0; j <= last-first; j++) {
+      if (isnan(frames[j][i])) continue;
+      count += weights[j];
+      for (int k = 0; k < 3; k++) sum[k] += (double)frames[j][i+k] * weights[j];
+    }
+    for (int k = 0; k < 3; k++) s->coords[i+k] = (float)(sum[k] / count);
+  }
+  return TCL_OK;
+}
+
+static int stream_position(Tcl_Interp *interp, session_t *session, int pos, int radius) {
+  handle_t *h = session->reader;
+  if (pos < 0 || pos >= h->nf) return tcl_error(interp, "Frame position out of range");
+  if (window_coordinates(interp, session, pos, radius) != TCL_OK) return TCL_ERROR;
+  float *coords = session->coords;
+  frame_t *frame = h->frames + pos;
+  int count = 0;
+  double center[3] = {0, 0, 0};
+  for (int i = 0; i < h->n; i++) {
+    float *xyz = coords + (size_t)i * 3;
+    if (isnan(xyz[0])) continue;
+    for (int k = 0; k < 3; k++) center[k] += xyz[k];
     count++;
   }
   if (count) {
@@ -294,7 +361,7 @@ static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *c
   session_t *session = data;
   if (objc < 2) return tcl_error(interp, "Expected structure, frame, stats or close");
   const char *op = Tcl_GetString(objv[1]);
-  if (!strcmp(op, "frame") && objc == 3) {
+  if (!strcmp(op, "frame") && (objc == 3 || objc == 4)) {
     /* Tcl's integer conversion accepts octal and can wrap large negative
      * values into valid positions. Match the panel's decimal input rules. */
     int length, pos = 0;
@@ -306,7 +373,11 @@ static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *c
       if (pos > (INT_MAX - digit) / 10) return tcl_error(interp, "Frame position out of range");
       pos = 10 * pos + digit;
     }
-    return stream_position(interp, session, pos);
+    int radius = 0;
+    if (objc == 4 && (Tcl_GetIntFromObj(interp, objv[3], &radius) != TCL_OK ||
+                       radius < 0 || radius > 100))
+      return tcl_error(interp, "Expected a smoothing radius from 0 to 100");
+    return stream_position(interp, session, pos, radius);
   }
   if (objc != 2) return tcl_error(interp, "Unexpected command arguments");
   if (!strcmp(op, "structure")) Tcl_SetObjResult(interp, structure_dict(session->reader));

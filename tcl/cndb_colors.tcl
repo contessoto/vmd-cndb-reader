@@ -267,6 +267,7 @@ proc ::cndb::draw {m} {
     }
     foreach name [lrange $reps $i end] {mol delrep [mol repindex $m $name] $m}
     set managed($m) [lrange $reps 0 [expr {$i-1}]]
+    if {[info exists ::cndb::radii($m)]} {syncRadius $m}
     dict set model($m) selections $selections
     compartment $m $views($m)
 }
@@ -294,7 +295,7 @@ proc ::cndb::structure_changed {array m operation} {
     variable settings
     variable views
     if {![info exists ::vmd_initialize_structure($m)] || !$::vmd_initialize_structure($m)} {
-        unset -nocomplain pending($m) managed($m) model($m) settings($m) views($m)
+        unset -nocomplain ::cndb::radii($m) pending($m) managed($m) model($m) settings($m) views($m)
         ::cndb::tracks::forget $m
         ::cndb::rgb::forget $m
         if {$::cndb::panel::smoothView && ![array size managed]} {

@@ -144,6 +144,22 @@ when FFmpeg with H.264 support is present. Keep the view fixed while
 rendering. **Cancel** preserves completed images. The reader returns to
 the original frame when export ends.
 
+**Smoothing** averages coordinates over the selected number of frames on
+each side of the current frame. Enter 2 and press Return for a five-frame
+average, or choose 0 (default) to show the raw trajectory. The setting follows
+the chromosome through playback, snapshots and movies, including skipped
+output frames. You can also use the trajectory smoothing control on a
+reader-managed representation in VMD. The window repeats the first or last
+frame at the ends, as VMD does. Use averaging only for time-ordered frames.
+
+Resident coordinates stay unchanged. In streaming mode, VMD holds one
+display frame with the **averaged coordinates**. Return to 0 before measuring
+raw coordinates or keeping an unaveraged frame. Missing sites in the current
+frame stay hidden. Missing neighbors are excluded from that site's average.
+The reader caches up to 64 MiB of neighboring coordinates per stream. Large
+windows can delay the first remote seek. The Tcl equivalent is
+`::cndb::smooth $m 2` (0–100 frames per side).
+
 During **Play** the panel reuses signal markers on a pale backbone. Their
 cross-sectional area above the backbone increases with Rank or Signal
 between the selected limits. The markers use a color from VMD's current

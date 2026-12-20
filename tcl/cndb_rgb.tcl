@@ -152,7 +152,7 @@ proc ::cndb::rgb::motion {m visible geometry radius material} {
         set moving($m) [list [graphics $m material $material]]
         set markers($m) {}
     }
-    set coords [$visible get {x y z}]
+    set coords [::cndb::displayXYZ $m $visible]
     set end [expr {[llength $coords]-1}]
     set last ""
     set pos 0
@@ -232,10 +232,10 @@ proc ::cndb::rgb::paint {m {mode auto}} {
                 foreach i $ids {lset rgb $i [lindex $colors($m) $i]}
             }
             set samples [expr {min(24,max(4,int(($smooth ? 24 : 12)/[dict get $cfg width])),1000000/$count)}]
-            lassign [::cndb::_curve [$all get {x y z}] $rgb $samples] xyz rgb
+            lassign [::cndb::_curve [::cndb::displayXYZ $m $all] $rgb $samples] xyz rgb
             set radius [expr {0.45*$size}]
         } else {
-            set xyz [$visible get {x y z}]
+            set xyz [::cndb::displayXYZ $m $visible]
             set rgb [lmap i $ids {lindex $colors($m) $i}]
             set radius [expr {($geometry eq "VDW" ? 0.36 : 0.45)*$size}]
         }

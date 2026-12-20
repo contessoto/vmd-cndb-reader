@@ -26,6 +26,9 @@ proc exportAndWait {b m name {cancel 0}} {
     if {$cancel && ![string match -nocase *cancel* $::cndb::panel::status]} {
         error "Cancel failed: $::cndb::panel::status"
     }
+    if {[::cndb::smooth $m] != 1 || [mol smoothrep $m 0] != 1 || [$b.avg.radius instate disabled]} {
+        error "Smoothing not restored after $name"
+    }
     if {[mol showrep $m 0] || ![info exists ::cndb::rgb::handles($m)] ||
         ![graphics $m exists [lindex $::cndb::rgb::handles($m) 1]]} {
         error "Live track not restored after $name"
@@ -44,6 +47,7 @@ if {[catch {
     update
     set m $::cndb::panel::molecule
     ::cndb::panel::seek 1
+    ::cndb::panel::applyAverage $m 1
     set high [lrepeat 9 9]
     ::cndb::tracks::overlay $m [dict create levels $high signals $high nonzero 9 chr chr1 label test]
     axes location off

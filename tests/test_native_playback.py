@@ -55,6 +55,20 @@ after 300 {
         $b.inspect invoke
         set m $::cndb::panel::molecule
         verifyStream $m 0
+        # Native Trajectory > Trajectory Smoothing also drives a one-frame stream.
+        mol smoothrep $m 0 2
+        awaitState {[::cndb::smooth $m] == 2}
+        set atoms [atomselect $m all]
+        if {abs([lindex [$atoms get x] 0]-0.6) > 1e-5 ||
+            [$b.avg.radius get] ne "2" || [$b.avg.summary cget -text] ne "5-frame average"} {
+            error "Native smoothing missed the streaming preview"
+        }
+        event generate $b.avg.radius <<Increment>>
+        pump
+        if {[mol smoothrep $m 0] != 3 || [::cndb::smooth $m] != 3} {error "Radius not synced to VMD"}
+        ::cndb::panel::applyAverage $m 0
+        verifyStream $m 0
+        $atoms delete
         set track [dict create levels {0 2 6 9} signals {0 4 6 7} label Test chr chr1 nonzero 3]
         ::cndb::tracks::overlay $m $track
         animate forward
@@ -104,6 +118,12 @@ after 300 {
         animate goto start
         awaitState {[molinfo $resident get frame] == 0 && $::cndb::panel::position == 0}
         ::cndb::tracks::overlay $resident $track
+        mol smoothrep $resident 0 2
+        awaitState {[::cndb::smooth $resident] == 2}
+        set sel [atomselect $resident all]
+        if {abs([lindex [::cndb::displayXYZ $resident $sel] 0 0]-0.6) > 1e-5 ||
+            [lindex [$sel get x] 0] != 0} {error "Bad resident preview or altered coordinates"}
+        $sel delete
         animate next
         awaitState {[molinfo $resident get frame] == 1 && $::cndb::panel::position == 1}
         pump 200

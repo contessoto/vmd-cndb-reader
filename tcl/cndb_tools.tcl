@@ -81,7 +81,7 @@ proc ::cndb::tools::sync {} {
 proc ::cndb::tools::lockNavigation {} {
     set b $::cndb::panel::win.body
     foreach key {release seek nav.previous nav.next nav.play nav.entry nav.go avg.radius avg.mode avg.ref
-                 views.all views.a views.b views.other} {
+                 views.all views.a views.b views.other views.vmd} {
         $b.$key state disabled
     }
 }
@@ -111,7 +111,10 @@ proc ::cndb::tools::done {success msg} {
     set disabled {}
     $b.output.actions.cancel state disabled
     set progress ""
-    if {$::cndb::panel::molecule >= 0} {::cndb::panel::refresh [::cndb::panel::currentStats]}
+    if {$::cndb::panel::molecule >= 0} {
+        ::cndb::panel::syncAppearance
+        ::cndb::panel::refresh [::cndb::panel::currentStats]
+    }
     if {$success && $current eq "Snapshot"} {set msg "Saved $msg"}
     ::cndb::panel::message $msg [expr {!$success}]
 }

@@ -8,7 +8,7 @@ namespace eval ::cndb::render {}
 proc ::cndb::render::tubeTargets {} {
     set targets {}
     foreach m [molinfo list] {
-        if {![info exists ::cndb::managed($m)] || ![molinfo $m get drawn] ||
+        if {![info exists ::cndb::managed($m)] || [::cndb::reps::isNative $m] || ![molinfo $m get drawn] ||
             $::cndb::views($m) ne "All" ||
             [dict get $::cndb::model($m) geometry] ne "CustomNewTube"} {continue}
         set rep [mol repindex $m [lindex $::cndb::managed($m) 0]]

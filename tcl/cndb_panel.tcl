@@ -521,6 +521,7 @@ proc ::cndb::panel::syncLocal {} {
 proc ::cndb::panel::updateCount {} {
     variable molecule
     variable visible
+    if {[::cndb::reps::isNative $molecule]} {set visible "VMD selection"; return}
     set sites [atomselect $molecule [::cndb::visibleSelection $molecule]]
     try {set visible "[$sites num] sites shown"} finally {$sites delete}
 }
@@ -590,10 +591,16 @@ proc ::cndb::panel::refresh {data} {
     $nav.entry state !disabled
     $nav.go state !disabled
     $win.body.release state !disabled
-    foreach button {all a b other} {$win.body.views.$button state !disabled}
+    set native [::cndb::reps::isNative $molecule]
+    foreach button {all a b other} {
+        $win.body.views.$button state [expr {$native ? "disabled" : "!disabled"}]
+    }
+    $win.body.views.vmd state !disabled
     if {$::cndb::tools::busy} {::cndb::tools::lockNavigation}
     updateCount
-    if {[info exists ::cndb::rgb::moving($molecule)] && [info exists ::cndb::tracks::active($molecule)]} {
+    if {$native && [dict get $data observed] < [dict get $data total]} {
+        message "VMD selection: use user > 0.5 to hide missing sites. NewTube may join gaps."
+    } elseif {[info exists ::cndb::rgb::moving($molecule)] && [info exists ::cndb::tracks::active($molecule)]} {
         message "Playback preview · Larger markers show stronger signal. Pause for full RGB."
     } elseif {[dict get $data observed] < [dict get $data total]} {
         message "For measurements or export, select observed sites with user > 0.5"
@@ -632,7 +639,7 @@ proc ::cndb::panel::release {} {
     set slider 0
     if {[winfo exists $win.body]} {
         foreach widget {seek nav.previous nav.next nav.play nav.entry nav.go release
-                        views.all views.a views.b views.other} {
+                        views.all views.a views.b views.other views.vmd} {
             $win.body.$widget state disabled
         }
         syncAppearance
@@ -897,8 +904,9 @@ proc ::cndb::panel::show {} {
             -variable ::cndb::panel::view -command ::cndb::panel::chooseView
     }
     ttk::label $views.count -textvariable ::cndb::panel::visible -anchor e
-    grid columnconfigure $views 5 -weight 1
-    grid $views.title $views.all $views.a $views.b $views.other $views.count -padx 4 -sticky ew
+    ttk::button $views.vmd -text "VMD Reps…" -command ::cndb::panel::editInVMD
+    grid columnconfigure $views 6 -weight 1
+    grid $views.title $views.all $views.a $views.b $views.other $views.vmd $views.count -padx 4 -sticky ew
     ttk::label $b.details -textvariable ::cndb::panel::details
     ttk::label $b.status -textvariable ::cndb::panel::status -wraplength 555 -justify left
     grid $b.details -columnspan 3 -sticky w -pady {8 2}

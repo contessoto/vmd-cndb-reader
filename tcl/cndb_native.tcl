@@ -52,6 +52,7 @@ proc ::cndb::frame {m pos} {
     variable streams
     variable infoByMol
     if {![info exists streams($m)] || $m ni [molinfo list]} {error "CNDB session is closed"}
+    ::cndb::reps::flush $m
     # Validate and fetch the entire requested frame before editing the view.
     set radius [expr {[info exists ::cndb::radii($m)] ? $::cndb::radii($m) : 0}]
     set data [$streams($m) frame $pos $radius {*}[alignment $m]]

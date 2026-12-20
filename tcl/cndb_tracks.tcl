@@ -155,6 +155,7 @@ proc ::cndb::tracks::overlay {m result} {
     }
     if {[info exists active($m)]} {set previous $active($m)}
     set active($m) [mapped $result $ramp]
+    set resumed [::cndb::reps::resume $m]
     try {
         ::cndb::draw $m
     } on error {why opts} {
@@ -163,6 +164,7 @@ proc ::cndb::tracks::overlay {m result} {
         ::cndb::draw $m
         return -options $opts $why
     }
+    if {$resumed} {::cndb::reps::refresh $m}
     display update
 }
 
@@ -185,6 +187,10 @@ proc ::cndb::tracks::restore {} {
     variable active
     variable previous
     set m $::cndb::panel::molecule
+    if {[info exists active($m)] && [::cndb::reps::resume $m]} {
+        ::cndb::draw $m
+        ::cndb::reps::refresh $m
+    }
     if {![info exists active($m)] && [info exists previous($m)]} {
         overlay $m $previous($m)
         unset previous($m)
@@ -329,7 +335,7 @@ proc ::cndb::tracks::syncRamp {} {
     variable upper
     set m $::cndb::panel::molecule
     set w $::cndb::panel::win.body.tracks.range
-    if {![info exists active($m)]} {grid remove $w; return}
+    if {![info exists active($m)] || [::cndb::reps::isNative $m]} {grid remove $w; return}
     set ramp [dict get $active($m) ramp]
     set mode [dict get $ramp mode]
     set lower [dict get $ramp min]

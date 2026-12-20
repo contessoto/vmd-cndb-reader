@@ -97,7 +97,7 @@ proc ::cndb::panel::smoothScene {} {
     }
     set preferSmooth $smoothView
     foreach m [array names ::cndb::managed] {
-        if {$m in [molinfo list] && [dict get $::cndb::model($m) geometry] eq "CustomNewTube"} {
+        if {$m in [molinfo list] && ![::cndb::reps::isNative $m] && [dict get $::cndb::model($m) geometry] eq "CustomNewTube"} {
             ::cndb::draw $m
         }
     }
@@ -184,6 +184,10 @@ proc ::cndb::panel::syncAppearance {} {
                     colors.index colors.ab colors.subtypes colors.reset colors.fit} {
         $win.body.$widget state [expr {$enabled ? "!disabled" : "disabled"}]
     }
+    if {[::cndb::reps::isNative $molecule]} {
+        set colorMode VMD
+        $win.body.colors.style state disabled
+    }
     set track [expr {[info exists ::cndb::tracks::active($molecule)] ||
                      [info exists ::cndb::tracks::previous($molecule)]}]
     $win.body.colors.track state [expr {$enabled && $track ? "!disabled" : "disabled"}]
@@ -215,7 +219,11 @@ proc ::cndb::panel::legend {} {
     foreach child [winfo children $bar] {destroy $child}
     ::cndb::tracks::syncRamp
     if {$molecule < 0} {return}
-    if {$colorMode eq "Track"} {
+    if {$colorMode eq "VMD"} {
+        ttk::label $bar.notice -text "VMD controls the representation"
+        ttk::button $bar.back -text "Return to CNDB" -command ::cndb::panel::returnToReader
+        pack $bar.notice $bar.back -side left -padx {0 10}
+    } elseif {$colorMode eq "Track"} {
         ::cndb::tracks::legend $bar $molecule
     } elseif {$colorMode eq "Index"} {
         ttk::label $bar.label -text "VMD color scale"

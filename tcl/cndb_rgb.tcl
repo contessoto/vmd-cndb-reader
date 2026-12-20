@@ -66,8 +66,8 @@ proc ::cndb::rgb::endMotion {m} {
     if {[info exists backbone($m)]} {
         set rep [mol repindex $m $backbone($m)]
         if {$rep >= 0} {
-            mol showrep $m $rep off
-            mol modcolor $rep $m Index
+            ::cndb::reps::edit showrep $m $rep off
+            ::cndb::reps::edit modcolor $rep $m Index
         }
         unset backbone($m)
     }
@@ -125,7 +125,7 @@ proc ::cndb::rgb::motion {m visible geometry radius material} {
             erase $m
             set backbone($m) $name
             set moving($m) {}
-            mol showrep $m $rep on
+            ::cndb::reps::edit showrep $m $rep on
         }
         set current($m) [molinfo $m get frame]
         return
@@ -140,8 +140,8 @@ proc ::cndb::rgb::motion {m visible geometry radius material} {
         set rep [mol repindex $m $name]
         if {$rep < 0} {return}
         set backbone($m) $name
-        mol modcolor $rep $m ColorID [lsearch -exact [colorinfo colors] white]
-        mol showrep $m $rep on
+        ::cndb::reps::edit modcolor $rep $m ColorID [lsearch -exact [colorinfo colors] white]
+        ::cndb::reps::edit showrep $m $rep on
     }
     # Reuse primitive IDs for the entire run, even with user graphics present.
     # Rebuild only on a selection, style or mask change.
@@ -198,6 +198,7 @@ proc ::cndb::rgb::restoreStill {m} {
 }
 
 proc ::cndb::rgb::paint {m {mode auto}} {
+    ::cndb::reps::flush $m
     variable colors
     variable handles
     variable current
@@ -314,7 +315,7 @@ proc ::cndb::rgb::prepare {m} {
 # Only use an intact backbone. CustomNewTube connects across selection gaps.
 proc ::cndb::rgb::meshRep {m} {
     variable colors
-    if {![info exists colors($m)] || $::cndb::views($m) ne "All" ||
+    if {[::cndb::reps::isNative $m] || ![info exists colors($m)] || $::cndb::views($m) ne "All" ||
         [dict get $::cndb::model($m) geometry] ne "CustomNewTube"} {return -1}
     set rep [mol repindex $m [lindex $::cndb::managed($m) 0]]
     if {$rep < 0} {return -1}
@@ -362,6 +363,7 @@ proc ::cndb::rgb::colorMesh {scene targets} {
 }
 
 proc ::cndb::rgb::exportScene {scene} {
+    foreach m [array names ::cndb::reps::pending] {::cndb::reps::flush $m}
     variable colors
     variable moving
     # A native VMD animation may have stopped less than 350 ms ago.
@@ -378,7 +380,7 @@ proc ::cndb::rgb::exportScene {scene} {
             # preview during a movie, so check the actual rep each time.
             if {[info exists moving($m)]} {endMotion $m}
             erase $m
-            if {![mol showrep $m $rep]} {mol showrep $m $rep on}
+            if {![mol showrep $m $rep]} {::cndb::reps::edit showrep $m $rep on}
         }
         display update
         ::render Tachyon $scene
@@ -400,7 +402,7 @@ proc ::cndb::rgb::restoreMesh {m} {
     if {$m ni [molinfo list]} {return}
     set rep [meshRep $m]
     if {$rep >= 0} {
-        mol showrep $m $rep off
+        ::cndb::reps::edit showrep $m $rep off
         paint $m
     }
 }

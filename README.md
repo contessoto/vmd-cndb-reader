@@ -126,10 +126,26 @@ Switch between **Track**, **A/B**, **Subtypes** and **Index** without
 downloading again. **Clear track** restores the previous coloring.
 Tracks use RGB graphics attached to that molecule. They never edit VMD's
 shared color table, scalar ranges of other molecules, or atom fields.
-NewTube uses one managed representation per chromosome. In Track, A/B and
-Subtypes modes its backbone is hidden during the live RGB preview. Use
-the CNDB controls to change that preview. The older Tube and Beads modes
-can use one selection per type and a separate bond representation.
+NewTube uses one managed representation per chromosome. The older Tube
+and Beads modes can use one selection per type and a separate bond representation.
+
+## Edit a chromosome in VMD
+
+In **VMD Main → Graphics**, select the chromosome's representation. Changing
+**Material** or adjusting the default tube radius within the reader's width
+range updates the smooth preview and its track colors. The underlying tube
+can be hidden while the RGB curve is visible.
+
+Choose another **Style**, **Color** or **Selection** to let VMD draw that
+molecule directly. You can also click **VMD Reps…** in the trajectory panel.
+The RGB overlay and CNDB filters give way to native controls. Playback,
+alignment, smoothing and export remain available. For streamed data, include
+`user > 0.5` in selections to exclude missing sites. Use CPK for discontinuous
+selections because NewTube can join gaps.
+
+**Return to CNDB** restores the preview and its cached track. Customized
+native rows stay hidden until you select **VMD Reps…** again. Additional
+representations you create in VMD remain independent.
 
 ## Export a figure or movie
 

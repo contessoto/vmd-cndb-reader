@@ -38,6 +38,8 @@ proc ::cndb::compartment {m mode} {
         error "No CNDB representations for molecule $m"
     }
     if {$mode ni {All A B Other}} {error "Choose All, A, B or Other"}
+    ::cndb::reps::flush $m
+    if {[::cndb::reps::isNative $m]} {return}
     set old $views($m)
     if {$old ne $mode} {::cndb::rgb::endMotion $m}
     set views($m) $mode
@@ -55,7 +57,7 @@ proc ::cndb::compartment {m mode} {
         if {$rep < 0} {continue}
         set sel $base
         if {$subset ne "all"} {set sel "($base) and ($subset)"}
-        mol modselect $rep $m $sel
+        ::cndb::reps::edit modselect $rep $m $sel
     }
     ::cndb::rgb::paint $m
 }
@@ -128,6 +130,7 @@ proc ::cndb::appearance {m args} {
     variable settings
     if {![info exists settings($m)] || $m ni [molinfo list]} {error "No CNDB molecule $m"}
     if {[llength $args] % 2} {error "Expected option and value pairs"}
+    ::cndb::reps::flush $m
     set next $settings($m)
     foreach {key value} $args {
         switch -exact -- $key {
@@ -143,7 +146,7 @@ proc ::cndb::appearance {m args} {
         }
         dict set next [string range $key 1 end] $value
     }
-    if {$next ne $settings($m)} {
+    if {([llength $args] && [::cndb::reps::resume $m]) || $next ne $settings($m)} {
         set settings($m) $next
         draw $m
     }
@@ -165,6 +168,7 @@ proc ::cndb::resetAppearance {m} {
     variable settings
     variable defaults
     variable views
+    ::cndb::reps::resume $m
     set settings($m) $defaults
     if {"AOChalky" ni [material list]} {dict set settings($m) material Opaque}
     set views($m) All
@@ -172,6 +176,8 @@ proc ::cndb::resetAppearance {m} {
 }
 
 proc ::cndb::draw {m} {
+    ::cndb::reps::flush $m
+    if {[::cndb::reps::isNative $m]} {return}
     ::cndb::rgb::endMotion $m
     variable model
     variable settings
@@ -260,19 +266,19 @@ proc ::cndb::draw {m} {
             set rep [mol repindex $m [lindex $reps $i]]
         }
         lappend selections $subset
-        mol showrep $m $rep [expr {$hidden ? "off" : "on"}]
-        mol selupdate $rep $m [expr {[dict get $model($m) mask] eq "all" ? "off" : "on"}]
-        mol modstyle $rep $m {*}$geometry
-        mol modmaterial $rep $m $material
+        ::cndb::reps::edit showrep $m $rep [expr {$hidden ? "off" : "on"}]
+        ::cndb::reps::edit selupdate $rep $m [expr {[dict get $model($m) mask] eq "all" ? "off" : "on"}]
+        ::cndb::reps::edit modstyle $rep $m {*}$geometry
+        ::cndb::reps::edit modmaterial $rep $m $material
         if {$color eq "Index"} {
-            mol modcolor $rep $m Index
-            mol scaleminmax $m $rep 0 [expr {max(1, [dict get $model($m) n]-1)}]
+            ::cndb::reps::edit modcolor $rep $m Index
+            ::cndb::reps::edit scaleminmax $m $rep 0 [expr {max(1, [dict get $model($m) n]-1)}]
         } else {
-            mol modcolor $rep $m ColorID [lsearch -exact [colorinfo colors] $color]
+            ::cndb::reps::edit modcolor $rep $m ColorID [lsearch -exact [colorinfo colors] $color]
         }
         incr i
     }
-    foreach name [lrange $reps $i end] {mol delrep [mol repindex $m $name] $m}
+    foreach name [lrange $reps $i end] {::cndb::reps::edit delrep [mol repindex $m $name] $m}
     set managed($m) [lrange $reps 0 [expr {$i-1}]]
     if {[info exists ::cndb::radii($m)]} {syncRadius $m}
     dict set model($m) selections $selections
@@ -292,7 +298,11 @@ proc ::cndb::colorize {m {mask all}} {
         set views($m) All
     }
     set model($m) [geometryInfo $m $mask]
-    draw $m
+    if {[::cndb::reps::isNative $m]} {
+        dict set model($m) geometry Native
+    } else {
+        draw $m
+    }
 }
 
 proc ::cndb::structure_changed {array m operation} {
@@ -304,6 +314,7 @@ proc ::cndb::structure_changed {array m operation} {
     if {![info exists ::vmd_initialize_structure($m)] || !$::vmd_initialize_structure($m)} {
         unset -nocomplain ::cndb::spacingByMol($m) ::cndb::pose($m) ::cndb::originalFrames($m)
         unset -nocomplain ::cndb::radii($m) pending($m) managed($m) model($m) settings($m) views($m)
+        ::cndb::reps::forget $m
         ::cndb::tracks::forget $m
         ::cndb::rgb::forget $m
         if {$::cndb::panel::smoothView && ![array size managed]} {

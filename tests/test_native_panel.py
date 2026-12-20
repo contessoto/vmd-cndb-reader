@@ -81,6 +81,23 @@ if {[catch {
         [dict get $::cndb::tracks::active($m) levels] ne {5 0 0 0 0 0 9}} {
         error "Unexpected signal $::cndb::panel::status"
     }
+    mol modmaterial 0 $m Glossy
+    update
+    if {$::cndb::panel::surface ne "Glossy" || $::cndb::panel::colorMode ne "Track"} {
+        error "Native material broke the track"
+    }
+    $b.views.vmd invoke
+    update
+    if {$::cndb::panel::colorMode ne "VMD" || ![$b.views.a instate disabled] ||
+        ![winfo ismapped $b.legend.back] || ![mol showrep $m 0] || [llength [graphics $m list]]} {
+        error "Could not edit the native representation"
+    }
+    $b.legend.back invoke
+    update
+    if {$::cndb::panel::colorMode ne "Track" || [$b.views.a instate disabled] ||
+        ![info exists ::cndb::rgb::handles($m)]} {error "Could not resume track"}
+    mol modmaterial 0 $m AOChalky
+    update
     ::cndb::tracks::hover $b.tracks.strip 0
     if {![string match "*1–10 bp*Rank 5/9" $::cndb::tracks::summary]} {error "Signal tooltip"}
     set range $b.tracks.range
@@ -231,6 +248,16 @@ if {[catch {
             error "Attaching again ignored manual opt-out"
         }
         $menu invoke "Smooth view*"
+        mol modstyle 0 $next VDW 0.8 16
+        update
+        if {$::cndb::panel::colorMode ne "VMD" || ![mol showrep $next 0] ||
+            ![winfo exists $b.legend.back]} {error "Native style did not take over"}
+        $b.legend.back invoke
+        $b.views.vmd invoke
+        update
+        if {[molinfo $next get numreps] != 1 || [molinfo $next get {{rep 0}}] ne {{VDW 0.8 16}}} {
+            error "Lost native style after switching back"
+        }
         mol delete $next
         mol delete $m
         update

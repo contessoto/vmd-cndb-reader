@@ -10,6 +10,14 @@ proc ::cndb::movie::busy {} {
     return [info exists job(id)]
 }
 
+# The active molecule changes frames before the first export. Other visible
+# molecules join it when their RGB previews are swapped for native meshes.
+proc ::cndb::movie::usingMesh {m} {
+    variable job
+    return [expr {[busy] && ([info exists job(mesh,$m)] ||
+        ($job(mol) == $m && $job(phase) ne "restore"))}]
+}
+
 proc ::cndb::movie::encoder {} {
     set found [auto_execok ffmpeg]
     if {[llength $found] == 1} {return [file normalize [lindex $found 0]]}
@@ -109,6 +117,7 @@ proc ::cndb::movie::finish {ok message} {
         set ok 0
         append message " Could not restore frame $job(original). $reason"
     }
+    # Release each mesh before repainting, even on cancellation or errors.
     foreach key [array names job mesh,*] {
         unset job($key)
         if {[catch {::cndb::rgb::restoreMesh [lindex [split $key ,] 1]} reason]} {
@@ -116,6 +125,7 @@ proc ::cndb::movie::finish {ok message} {
             append message " Could not restore NewTube colors. $reason"
         }
     }
+    display update
     if {!$ok && [info exists job(partial)]} {catch {file delete -- $job(partial)}}
     if {$ok && $job(ffmpeg) ne ""} {
         append message " $job(count) PNG frames saved alongside it."

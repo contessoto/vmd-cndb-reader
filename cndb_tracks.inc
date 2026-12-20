@@ -11,11 +11,14 @@ typedef struct {
   int index;
 } track_bin;
 
+typedef enum { TRACK_BED, TRACK_PEAKS, TRACK_BEDGRAPH } track_format;
+
 typedef struct {
   track_bin *bins;
   double *signals;
   const char *chromosome;
-  int count, bedgraph, matched;
+  int count, matched;
+  track_format format;
   unsigned long long candidates;
 } track_map;
 
@@ -88,10 +91,15 @@ static int track_row(Tcl_Interp *interp, track_map *map, char *line, int row) {
   if (!n || !strcmp(fields[0], "track") || !strcmp(fields[0], "browser") ||
       !strncmp(fields[0], "track ", 6) || !strncmp(fields[0], "browser ", 8)) return TCL_OK;
   Tcl_WideInt start, end;
-  if ((map->bedgraph ? n != 4 : n < 5) || !*track_chr(fields[0]) ||
+  if ((map->format == TRACK_BEDGRAPH ? n != 4 : n < 5) || !*track_chr(fields[0]) ||
       !track_position(fields[1], &start) || !track_position(fields[2], &end) ||
       start >= end) goto invalid;
-  const char *value = fields[map->bedgraph ? 3 : n >= 7 ? 6 : 4];
+  /* In standard BED7–12 field seven is thickStart, a genomic coordinate.
+   * Only peak tracks use signalValue there. Keep the original score
+   * fallback for shorter, scored peak rows from the ENCODE reader. */
+  int column = map->format == TRACK_BEDGRAPH ? 3 :
+               map->format == TRACK_PEAKS && n >= 7 ? 6 : 4;
+  const char *value = fields[column];
   char *tail;
   errno = 0;
   double signal = strtod(value, &tail);
@@ -102,7 +110,8 @@ static int track_row(Tcl_Interp *interp, track_map *map, char *line, int row) {
   return track_overlap(interp, map, start, end, signal);
 invalid:
   Tcl_SetObjResult(interp, Tcl_ObjPrintf("Invalid %s data on line %d",
-                                        map->bedgraph ? "bedGraph" : "BED peak", row));
+                                        map->format == TRACK_BEDGRAPH ? "bedGraph" :
+                                        map->format == TRACK_PEAKS ? "BED peak" : "BED", row));
   return TCL_ERROR;
 }
 
@@ -177,14 +186,16 @@ static int track_result(Tcl_Interp *interp, const track_map *map) {
 static int track_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
   (void)data;
   if (objc != 5) {
-    Tcl_WrongNumArgs(interp, 1, objv, "file chromosome genomicPositions peaks|bedgraph");
+    Tcl_WrongNumArgs(interp, 1, objv, "file chromosome genomicPositions bed|peaks|bedgraph|bigwig");
     return TCL_ERROR;
   }
   track_map map = {0};
   const char *format = Tcl_GetString(objv[4]);
-  map.bedgraph = !strcmp(format, "bedgraph");
-  if (!map.bedgraph && strcmp(format, "peaks") && strcmp(format, "bigwig"))
-    return tcl_error(interp, "Choose peaks or bedgraph");
+  if (!strcmp(format, "bed")) map.format = TRACK_BED;
+  else if (!strcmp(format, "peaks")) map.format = TRACK_PEAKS;
+  else if (!strcmp(format, "bedgraph")) map.format = TRACK_BEDGRAPH;
+  else if (strcmp(format, "bigwig"))
+    return tcl_error(interp, "Choose bed, peaks, bedgraph or bigwig");
   map.chromosome = track_chr(Tcl_GetString(objv[2]));
   if (!*map.chromosome || strpbrk(map.chromosome, "\t\r\n "))
     return tcl_error(interp, "Invalid chromosome name");

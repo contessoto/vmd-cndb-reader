@@ -25,6 +25,73 @@ proc awaitState {condition} {
         pump
     }
 }
+# Drive the scheduled callback without depending on desktop refresh speed.
+proc checkPanelPlayback {b} {
+    upvar #0 ::cndb::panel::pending pending ::cndb::panel::position pos ::cndb::panel::playing playing
+    set row $b.playback
+    if {![winfo ismapped $row] || [$row.first get] != 0 || [$row.last get] != 19} {
+        error "Panel did not initialize the full trajectory"
+    }
+    set ::cndb::panel::playFPS 25
+    set ::cndb::panel::playFirst 3
+    set ::cndb::panel::playLast 5
+    foreach {mode reverse expected} {
+        Once 0 {3 4 5}
+        Once 1 {5 4 3}
+        Loop 0 {3 4 5 3 4}
+        Loop 1 {5 4 3 5 4}
+        Ping-pong 0 {3 4 5 4 3 4}
+        Ping-pong 1 {5 4 3 4 5 4}
+    } {
+        ::cndb::panel::seek 0
+        $row.mode set $mode
+        if {$::cndb::panel::reverse != $reverse} {$row.reverse invoke}
+        $b.nav.play invoke
+        set seen [list $pos]
+        foreach step [lrange $expected 1 end] {
+            if {!$playing || $pending eq ""} {error "Timer lost during $mode after $seen"}
+            after cancel $pending
+            ::cndb::panel::playTick
+            lappend seen $pos
+        }
+        if {$seen ne $expected || $playing != ($mode ne "Once")} {error "$mode wanted $expected, saw $seen"}
+        if {$playing} {$b.nav.play invoke}
+        if {$pending ne "" || $playing} {error "$mode left playback running"}
+    }
+    # Commit a typed radius at Play, then change it without stopping.
+    set ::cndb::panel::playMode Loop
+    $b.avg.radius set 2
+    $b.nav.play invoke
+    if {!$playing || [::cndb::smooth $::cndb::panel::molecule] != 2} {error "Play lost smoothing edit"}
+    event generate $b.avg.radius <<Increment>>
+    if {!$playing || $pending eq "" || [::cndb::smooth $::cndb::panel::molecule] != 3} {
+        error "Smoothing interrupted playback"
+    }
+    $b.avg.radius set 0
+    $b.nav.play invoke
+    # A one-frame range must not spin even if the user requested looping.
+    $row.mode set Loop
+    set ::cndb::panel::playFirst 5
+    $b.nav.play invoke
+    if {$pos != 5 || $playing || $pending ne ""} {error "One-frame range looped"}
+    set ::cndb::panel::playFirst 6
+    $b.nav.play invoke
+    if {$playing || $pos != 5} {error "Accepted descending interval"}
+    set ::cndb::panel::playFirst 0
+    set ::cndb::panel::playLast 19
+    set ::cndb::panel::playFPS 0
+    $b.nav.play invoke
+    if {$playing || $pos != 5} {error "Accepted zero FPS"}
+    set ::cndb::panel::playFPS 10
+    $row.mode set Once
+    if {$::cndb::panel::reverse} {$row.reverse invoke}
+    ::cndb::panel::seek 0
+    $b.nav.play invoke
+    animate pause
+    awaitState {!$::cndb::panel::playing}
+    ::cndb::panel::seek 0
+    pump
+}
 proc verifyStream {m position} {
     set stats [::cndb::stats $m]
     set site [atomselect $m {index 0}]
@@ -55,6 +122,7 @@ after 300 {
         $b.inspect invoke
         set m $::cndb::panel::molecule
         verifyStream $m 0
+        if {[$b.nav.key cget -text] ne "Source ID   1"} {error "Lost source frame identifier"}
         # Native Trajectory > Trajectory Smoothing also drives a one-frame stream.
         mol smoothrep $m 0 2
         awaitState {[::cndb::smooth $m] == 2}
@@ -71,6 +139,7 @@ after 300 {
         $atoms delete
         set track [dict create levels {0 2 6 9} signals {0 4 6 7} label Test chr chr1 nonzero 3]
         ::cndb::tracks::overlay $m $track
+        checkPanelPlayback $b
         animate forward
         awaitState {$::cndb::panel::playing && $::cndb::panel::position >= 2}
         if {[llength $::cndb::rgb::markers($m)] != 3} {error "Missing playback markers"}
@@ -117,7 +186,9 @@ after 300 {
         awaitState {$::cndb::panel::molecule == $resident && $::cndb::panel::resident}
         animate goto start
         awaitState {[molinfo $resident get frame] == 0 && $::cndb::panel::position == 0}
+        if {[$b.nav.key cget -text] ne "In memory"} {error "Lost resident source label"}
         ::cndb::tracks::overlay $resident $track
+        checkPanelPlayback $b
         mol smoothrep $resident 0 2
         awaitState {[::cndb::smooth $resident] == 2}
         set sel [atomselect $resident all]

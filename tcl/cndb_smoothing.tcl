@@ -78,6 +78,7 @@ proc ::cndb::displayXYZ {m sel} {
 namespace eval ::cndb::panel {
     variable radius 0
     variable averageLabel ""
+    variable appliedAverage {}
 }
 
 proc ::cndb::panel::syncAverage {} {
@@ -86,18 +87,63 @@ proc ::cndb::panel::syncAverage {} {
     variable averageLabel
     variable win
     variable last
-    set radius [::cndb::smooth $molecule]
-    set averageLabel [expr {$radius ? "[expr {2*$radius+1}]-frame average" : "Off"}]
-    $win.body.avg.radius state [expr {$last && !$::cndb::tools::busy ? "!disabled" : "disabled"}]
+    variable alignMode
+    variable reference
+    variable appliedAverage
+    set r [::cndb::smooth $molecule]
+    set pose [::cndb::alignment $molecule]
+    # A timer may refresh while the user is still typing.
+    if {$appliedAverage ne [list $molecule $r $pose]} {
+        set radius $r
+        lassign $pose alignMode reference
+        set appliedAverage [list $molecule $r $pose]
+    }
+    set averageLabel [expr {$r ? "[expr {2*$r+1}]-frame average" : "Off"}]
+    set enabled [expr {$last && !$::cndb::tools::busy}]
+    foreach key {radius mode ref} {
+        $win.body.avg.$key state [expr {$enabled ? "!disabled" : "disabled"}]
+    }
+}
+
+# Commit entry edits even when Tk buttons do not take keyboard focus (macOS).
+proc ::cndb::panel::commitAverage {} {
+    variable molecule
+    variable radius
+    variable alignMode
+    variable reference
+    variable win
+    variable appliedAverage
+    if {$molecule < 0 || ![info exists ::cndb::managed($molecule)] ||
+        ![winfo exists $win.body.avg] || $::cndb::tools::busy} {return 1}
+    # Let a user select a nonempty reference before enabling the fit.
+    set desired [expr {$alignMode eq "Original" ? [list Original 0] : [list $alignMode $reference]}]
+    if {$radius eq [::cndb::smooth $molecule] && $desired eq [::cndb::alignment $molecule]} {return 1}
+    if {[catch {
+        if {$radius eq ""} {error "Enter a smoothing radius from 0 to 100."}
+        ::cndb::smooth $molecule $radius
+        ::cndb::alignment $molecule $alignMode $reference
+    } reason]} {
+        set appliedAverage {}
+        syncAverage
+        message $reason 1
+        return 0
+    }
+    set appliedAverage {}
+    refresh [currentStats]
+    return 1
 }
 
 proc ::cndb::panel::applyAverage {m value} {
     variable molecule
     variable win
+    variable appliedAverage
     if {![info exists ::cndb::managed($m)] || $m ni [molinfo list]} {return}
     set active [expr {$m == $molecule && [winfo exists $win.body]}]
-    if {$active && !$::cndb::tools::busy} {stop}
-    if {[catch {::cndb::smooth $m $value} reason]} {
+    if {$active} {set appliedAverage {}}
+    if {[catch {
+        if {$value eq ""} {error "Choose 0 to 100 neighboring frames per side."}
+        ::cndb::smooth $m $value
+    } reason]} {
         ::cndb::syncRadius $m
         if {$active} {syncAverage; message $reason 1} else {puts stderr "cndb: $reason"}
         return

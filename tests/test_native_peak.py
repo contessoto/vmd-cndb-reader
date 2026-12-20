@@ -39,6 +39,47 @@ def test_native_peak_overlap_and_rank(launcher, tmp_path, compressed):
     assert "matching chromosome" in fields["MISSING"]
 
 
+def test_local_track_format_switch_and_bed_scores(launcher, tmp_path):
+    # BED12 thickStart is deliberately *opposite* to the score ranking.
+    bed6 = ["chr1\t0\t100\ta\t900\t+", "chr1\t100\t200\tb\t10\t+"]
+    bed12 = [f"{row}\t{start}\t{start+100}\t0\t1\t100,\t0," for row, start in zip(bed6, [0, 100])]
+    peaks = [f"{row}\t{x}\t-1\t-1" for row, x in zip(bed6, [3, 22])]
+    (tmp_path / "score.bed").write_text("\n".join(bed6))
+    (tmp_path / "blocks.bed.gz").write_bytes(gzip.compress("\n".join(bed12).encode()))
+    (tmp_path / "chip.broadPeak").write_text("\n".join(peaks))
+    (tmp_path / "chip.narrowPeak.gz").write_bytes(gzip.compress(
+        "\n".join(row + "\t15" for row in peaks).encode()))
+    (tmp_path / "values.bedGraph").write_text("chr1\t0\t100\t2.5\nchr1\t100\t200\t9")
+    run_vmd(launcher, tmp_path, "/", """
+        foreach {file signals ranks} {
+            values.bedGraph     {2.5 9.0}    {5 9}
+            score.bed           {900.0 10.0} {9 5}
+            chip.broadPeak      {3.0 22.0}   {5 9}
+            blocks.bed.gz       {900.0 10.0} {9 5}
+            chip.narrowPeak.gz  {3.0 22.0}   {5 9}
+        } {
+            set kind [::cndb::tracks::localKind $file Auto]
+            set data [::cndb::_track $file chr1 {{1 100} {101 200}} $kind]
+            if {[dict get $data signals] ne $signals || [dict get $data levels] ne $ranks} {
+                error "Incorrect score or rank for $file ($kind): $data"
+            }
+        }
+        foreach {file choice kind} {
+            ENCFF695QMG.bed.gz Auto peaks
+            ENCFF960LQQ.bed.gz Auto peaks
+            blocks.BED12 Auto bed
+            peaks.bed.gz Peaks peaks
+            values.tsv bedGraph bedgraph
+            chip.narrowPeak.gz BED bed
+        } {
+            if {[::cndb::tracks::localKind $file $choice] ne $kind} {error "Wrong format for $file"}
+        }
+        foreach unknown {signal.tsv ENCFF999XYZ.bed.gz} {
+            if {![catch {::cndb::tracks::localKind $unknown Auto}]} {error "Guessed $unknown"}
+        }
+    """)
+
+
 def test_native_bedgraph_nested_and_unsorted(launcher, tmp_path):
     path = tmp_path / "signal.bedGraph"
     path.write_text("browser position chrX:1-100\n"

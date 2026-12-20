@@ -48,7 +48,9 @@ For a continuous chromosome the reader sets the CA backbone on that molecule
 and uses VMD 2.0b1's CustomNewTube with a cubic B-spline. The smoothed
 centerline can pass beside individual sites. Atom positions stay unchanged.
 **Tube** retains the older cylinder rendering for index and type colors.
-The width follows the median local bond spacing. If a chain breaks or sites
+The reader fixes the width from the initial median bond spacing (one unit
+if no bond is measurable). Seeking through a gap preserves that width.
+If a chain breaks or sites
 are missing, the reader switches to bond-following spheres to avoid false
 connections. **Beads** provides a separate bead-and-bond view.
 
@@ -58,7 +60,8 @@ paused or rotating. Playback uses the lightweight backbone and restores
 detail on pause. The shader affects the entire scene, so the reader leaves
 mixed scenes and custom display modes alone. Uncheck the option to restore
 the previous display mode and keep smoothing off for this VMD session.
-Use the panel's scale selector to refresh Index colors. For full
+Change the Index gradient in the panel or in VMD's Colors window. Both
+update the preview and the exported colors. For full
 skylight, shadows and antialiasing, use **Snapshot**.
 
 Use **Color by** to switch between Index, A/B or individual subtypes. Click
@@ -95,8 +98,12 @@ with ENCODE File search exports as described in the script. Then run
 `python3 scripts/related_tracks.py /path/to/encode-physical-models.json related/*.json > data/related-tracks.tsv`
 with the matching sample and assembly searches and rebuild.
 
-**Local track** accepts scored BED (column 7 for ENCODE peaks, otherwise
-column 5) and bedGraph (column 4), plain or gzip. Check the genome assembly
+**Local track** accepts plain or gzip files. **Auto** checks each filename
+separately. Scored **BED** uses column 5, including BED7 through BED12.
+**Peaks** uses column 7 for narrowPeak, broadPeak and recognized ENCODE
+peak accessions. **bedGraph** uses column 4. Choose the format manually
+before browsing if the suffix is ambiguous, for example a narrowPeak file
+renamed to a generic `.bed`. The override applies once. Check the genome assembly
 and chromosome before loading. A model must supply actual genomic intervals
 for one chromosome. The reader maps zero-based, half-open BED intervals to
 inclusive model intervals, independently of VMD's floating-point fields.
@@ -144,17 +151,40 @@ when FFmpeg with H.264 support is present. Keep the view fixed while
 rendering. **Cancel** preserves completed images. The reader returns to
 the original frame when export ends.
 
+## Play and align a trajectory
+
+Set the preview speed (1–120 FPS), inclusive **From** and **to** positions,
+and **Once**, **Loop** or **Ping-pong**. **Reverse** changes direction.
+The panel advances one frame at a time. Network or rendering delays can
+lower the effective rate. Movie range, stride and output FPS are independent.
+
+**Align** defaults to **Original**. Set **Ref** to a zero-based frame position
+(default 0). **Center of mass** translates each frame so its center matches
+the reference. **RMSD** also rotates each frame to minimize the distances
+between corresponding sites. The fit uses equally weighted sites observed
+in both frames, independent of the display filter. It needs at least three
+noncollinear sites and a unique rotation. Choose a different reference if
+the initial frame is empty. The Tcl equivalent is `::cndb::alignment $m RMSD 0`.
+
+The reader fits the raw frames **before** averaging. In a resident trajectory
+alignment temporarily updates VMD coordinates, keeping a byte-exact backup
+(up to 256 MiB). Choose **Original** to restore them before editing or
+measuring raw coordinates. The reader refuses to overwrite subsequent external
+edits. For larger trajectories, use streaming. The source file stays unchanged.
+
 **Smoothing** averages coordinates over the selected number of frames on
-each side of the current frame. Enter 2 and press Return for a five-frame
-average, or choose 0 (default) to show the raw trajectory. The setting follows
+each side of the current frame. Enter 2 for a five-frame average or 0
+(default) for no averaging. Play and export apply pending edits. Changing
+the radius with the arrows keeps playback running. The setting follows
 the chromosome through playback, snapshots and movies, including skipped
 output frames. You can also use the trajectory smoothing control on a
 reader-managed representation in VMD. The window repeats the first or last
 frame at the ends, as VMD does. Use averaging only for time-ordered frames.
 
-Resident coordinates stay unchanged. In streaming mode, VMD holds one
-display frame with the **averaged coordinates**. Return to 0 before measuring
-raw coordinates or keeping an unaveraged frame. Missing sites in the current
+Smoothing alone leaves resident coordinates unchanged. In streaming mode
+VMD holds one frame with the displayed coordinates. Choose **Original** and
+a radius of 0 before measuring raw coordinates or using **Keep frame** for
+an unmodified copy. Missing sites in the current
 frame stay hidden. Missing neighbors are excluded from that site's average.
 The reader caches up to 64 MiB of neighboring coordinates per stream. Large
 windows can delay the first remote seek. The Tcl equivalent is
@@ -170,8 +200,9 @@ The snapshot and movie controls restore the full gradient before export.
 
 This avoids repeated calls to the VMD 2.0b1 Tcl spheretube command, which
 retains temporary arrays. Individual full-color redraws, including manual
-seeks, can still increase memory use on that build. Movie export of a
-complete NewTube chain uses the same rounded joins as snapshots. The viewport can temporarily
+seeks, can still increase memory use on that build. Movies use the same rounded
+joins as snapshots for all visible, eligible NewTube chains. The other
+chromosomes remain at their selected frames. The viewport can temporarily
 show Index colors while the exported frames use the selected colors.
 
 Try [ENCODE file ENCFF161DID](https://www.encodeproject.org/files/ENCFF161DID/)

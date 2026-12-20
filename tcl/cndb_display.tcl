@@ -5,11 +5,44 @@ namespace eval ::cndb::panel {
     variable width 1.0
     variable surface AOChalky
     variable scaleName ""
+    variable scalePending ""
     variable initialized 0
     variable smoothView 0
     variable preferSmooth 1
     variable previousMode ""
 }
+
+# VMD's Colors window and Tcl console both log color scale changes. Wait
+# until the command has completed before reading the new scale. Several
+# changes in one event loop only need a single redraw.
+proc ::cndb::panel::scaleChanged {args} {
+    variable scalePending
+    if {$scalePending eq "" && [string match "color scale *" $::vmd_logfile] &&
+        [array size ::cndb::managed]} {
+        set scalePending [after idle ::cndb::panel::syncScale]
+    }
+}
+
+proc ::cndb::panel::syncScale {} {
+    variable scaleName
+    variable scalePending
+    if {$scalePending ne ""} {after cancel $scalePending; set scalePending ""}
+    set scaleName [colorinfo scale method]
+    foreach m [array names ::cndb::rgb::indexPreview] {
+        if {$m ni [molinfo list]} {continue}
+        set before $::cndb::rgb::colors($m)
+        ::cndb::rgb::prepare $m
+        # Playback and movie export already use VMD's native Index colors.
+        # The refreshed RGB values will be drawn on pause or restoration.
+        if {![info exists ::cndb::rgb::moving($m)] && $before ne $::cndb::rgb::colors($m)} {
+            ::cndb::rgb::paint $m
+        }
+    }
+    display update
+}
+
+trace remove variable ::vmd_logfile write ::cndb::panel::scaleChanged
+trace add variable ::vmd_logfile write ::cndb::panel::scaleChanged
 
 # VMD has one shader mode for the entire display. Never undo a later
 # change made in Display > Rendermode by the user.
@@ -190,11 +223,7 @@ proc ::cndb::panel::legend {} {
             -values [colorinfo scale methods]
         bind $bar.scale <<ComboboxSelected>> {
             color scale method $::cndb::panel::scaleName
-            foreach id [array names ::cndb::rgb::indexPreview] {
-                ::cndb::rgb::prepare $id
-                ::cndb::rgb::paint $id
-            }
-            display update
+            ::cndb::panel::syncScale
         }
         ttk::label $bar.scope -text "Applies to the whole scene"
         pack $bar.label $bar.scale $bar.scope -side left -padx {0 8}

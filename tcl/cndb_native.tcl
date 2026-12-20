@@ -54,7 +54,7 @@ proc ::cndb::frame {m pos} {
     if {![info exists streams($m)] || $m ni [molinfo list]} {error "CNDB session is closed"}
     # Validate and fetch the entire requested frame before editing the view.
     set radius [expr {[info exists ::cndb::radii($m)] ? $::cndb::radii($m) : 0}]
-    set data [$streams($m) frame $pos $radius]
+    set data [$streams($m) frame $pos $radius {*}[alignment $m]]
     set total [dict get $infoByMol($m) total]
     set complete [expr {[dict get $data observed] == $total}]
     set redraw [expr {[dict exists $infoByMol($m) observed] &&

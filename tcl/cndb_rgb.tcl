@@ -204,9 +204,12 @@ proc ::cndb::rgb::paint {m {mode auto}} {
     if {![info exists colors($m)]} {return}
     # Export consecutive frames directly from the native mesh. Repaint once
     # when the panel restores the original frame, including after cancellation.
-    if {[::cndb::movie::busy] && $::cndb::movie::job(mol) == $m &&
-        [meshRep $m] >= 0 && ($::cndb::movie::job(phase) ne "restore" ||
-        [info exists ::cndb::movie::job(mesh,$m)])} {return}
+    if {[::cndb::movie::usingMesh $m] && [meshRep $m] >= 0} {return}
+    # A Tcl script may switch scales and seek, pause or export before the
+    # idle callback runs. Read the new colors before drawing that preview.
+    if {$::cndb::panel::scalePending ne "" && [info exists ::cndb::rgb::indexPreview($m)]} {
+        prepare $m
+    }
     set model $::cndb::model($m)
     set cfg $::cndb::settings($m)
     set geometry [dict get $model geometry]
@@ -367,13 +370,15 @@ proc ::cndb::rgb::exportScene {scene} {
     try {
         foreach m [array names colors] {
             if {![molinfo $m get drawn]} {continue}
-            # Leave other molecules' live graphics in place for the whole movie.
-            if {[::cndb::movie::busy] && $::cndb::movie::job(mol) != $m} {continue}
             set rep [meshRep $m]
             if {$rep < 0} {continue}
             dict set targets [format {# Mol[%d] Rep[%d] CustomNewTube} $m $rep] $m
+            # All visible backbones use the same rounded mesh as Snapshot.
+            # Static molecules stay at their frame. A gap can recreate the
+            # preview during a movie, so check the actual rep each time.
+            if {[info exists moving($m)]} {endMotion $m}
             erase $m
-            mol showrep $m $rep on
+            if {![mol showrep $m $rep]} {mol showrep $m $rep on}
         }
         display update
         ::render Tachyon $scene

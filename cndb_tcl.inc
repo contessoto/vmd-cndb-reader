@@ -59,7 +59,8 @@ typedef struct {
   source_t *source;
   float *coords;
   /* Consecutive windows reuse every frame except the new leading edge. */
-  float *window;
+  float *window, *reference;
+  int mode, refpos;
   int slots, cached[201];
 } session_t;
 
@@ -177,6 +178,7 @@ static void release_session(ClientData data) {
   source_release(session->source);
   free(session->coords);
   free(session->window);
+  free(session->reference);
   free(session);
 }
 
@@ -186,6 +188,7 @@ static void put_value(Tcl_Obj *dict, const char *name, Tcl_Obj *value) {
 
 #include "cndb_tracks.inc"
 #include "cndb_curve.inc"
+#include "cndb_alignment.inc"
 #include "cndb_peaks_fetch.inc"
 
 static Tcl_Obj *structure_dict(handle_t *h) {
@@ -253,6 +256,41 @@ static int read_scaled(Tcl_Interp *interp, handle_t *h, int pos, float *coords) 
   return TCL_OK;
 }
 
+/* Cache fitted frames, never an average of frames in different poses. */
+static int set_alignment(Tcl_Interp *interp, session_t *s, int mode, int refpos) {
+  if (s->mode == mode && s->refpos == refpos) return TCL_OK;
+  if (refpos < 0 || refpos >= s->reader->nf)
+    return tcl_error(interp, "Reference frame out of range");
+  float *ref = NULL;
+  if (mode != ALIGN_RAW) {
+    size_t size = (size_t)s->reader->n * 3;
+    ref = malloc(size * sizeof(float));
+    if (!ref) return tcl_error(interp, "Cannot allocate reference frame");
+    if (read_scaled(interp, s->reader, refpos, ref) != TCL_OK) {
+      free(ref);
+      return TCL_ERROR;
+    }
+    size_t i = 0;
+    while (i < size && isnan(ref[i])) i += 3;
+    if (i == size) {
+      free(ref);
+      return tcl_error(interp, "Empty reference. Choose a frame with observed sites.");
+    }
+  }
+  free(s->reference);
+  s->reference = ref;
+  s->refpos = refpos;
+  s->mode = mode;
+  for (int i = 0; i < s->slots; i++) s->cached[i] = -1;
+  return TCL_OK;
+}
+
+static int read_pose(Tcl_Interp *interp, session_t *s, int pos, float *xyz) {
+  if (read_scaled(interp, s->reader, pos, xyz) != TCL_OK) return TCL_ERROR;
+  if (s->mode == ALIGN_RAW) return TCL_OK;
+  return align_xyz(interp, s->mode, xyz, s->reference, (size_t)s->reader->n * 3);
+}
+
 /* Match VMD smoothrep: a symmetric window with the endpoint repeated
  * outside the trajectory. Never substitute the placeholder centroid for
  * missing data or resurrect an unobserved site in the displayed frame. */
@@ -271,7 +309,7 @@ static int window_coordinates(Tcl_Interp *interp, session_t *s, int pos, int rad
     s->slots = slots;
     for (int i = 0; i < slots; i++) s->cached[i] = -1;
   }
-  if (!slots) return read_scaled(interp, h, pos, s->coords);
+  if (!slots) return read_pose(interp, s, pos, s->coords);
 
   int first = pos > radius ? pos - radius : 0;
   int last = radius < h->nf - pos ? pos + radius : h->nf - 1;
@@ -282,7 +320,7 @@ static int window_coordinates(Tcl_Interp *interp, session_t *s, int pos, int rad
     float *xyz = s->window + stride * slot;
     if (s->cached[slot] != j) {
       s->cached[slot] = -1;
-      if (read_scaled(interp, h, j, xyz) != TCL_OK) return TCL_ERROR;
+      if (read_pose(interp, s, j, xyz) != TCL_OK) return TCL_ERROR;
       s->cached[slot] = j;
     }
     frames[j-first] = xyz;
@@ -361,7 +399,7 @@ static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *c
   session_t *session = data;
   if (objc < 2) return tcl_error(interp, "Expected structure, frame, stats or close");
   const char *op = Tcl_GetString(objv[1]);
-  if (!strcmp(op, "frame") && (objc == 3 || objc == 4)) {
+  if (!strcmp(op, "frame") && (objc == 3 || objc == 4 || objc == 6)) {
     /* Tcl's integer conversion accepts octal and can wrap large negative
      * values into valid positions. Match the panel's decimal input rules. */
     int length, pos = 0;
@@ -374,9 +412,13 @@ static int session_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *c
       pos = 10 * pos + digit;
     }
     int radius = 0;
-    if (objc == 4 && (Tcl_GetIntFromObj(interp, objv[3], &radius) != TCL_OK ||
+    if (objc >= 4 && (Tcl_GetIntFromObj(interp, objv[3], &radius) != TCL_OK ||
                        radius < 0 || radius > 100))
       return tcl_error(interp, "Expected a smoothing radius from 0 to 100");
+    int mode = ALIGN_RAW, refpos = 0;
+    if (objc == 6 && (alignment_mode(interp, objv[4], &mode) != TCL_OK ||
+                      Tcl_GetIntFromObj(interp, objv[5], &refpos) != TCL_OK)) return TCL_ERROR;
+    if (set_alignment(interp, session, mode, refpos) != TCL_OK) return TCL_ERROR;
     return stream_position(interp, session, pos, radius);
   }
   if (objc != 2) return tcl_error(interp, "Unexpected command arguments");
@@ -496,6 +538,7 @@ VMDPLUGIN_API int Cndb_Init(Tcl_Interp *interp) {
   Tcl_SetAssocData(interp, "cndb.stream", release_interpreter, state);
   Tcl_CreateObjCommand(interp, "::cndb::_source", source_cmd, state, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_track", track_cmd, NULL, NULL);
+  Tcl_CreateObjCommand(interp, "::cndb::_align", align_cmd, NULL, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_curve", curve_cmd, NULL, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_ndbcatalog", peakdata_cmd, state, NULL);
   Tcl_CreateObjCommand(interp, "::cndb::_peakdata", peakdata_cmd, NULL, NULL);

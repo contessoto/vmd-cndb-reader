@@ -12,7 +12,7 @@ namespace eval ::cndb::tracks {
     variable summary ""
     variable context ""
     variable selected ""
-    variable format BED
+    variable format Auto
 }
 
 proc ::cndb::tracks::forget {m} {
@@ -263,6 +263,33 @@ proc ::cndb::tracks::filterAssay {} {
     }
 }
 
+# Column seven has different meanings in BED and narrowPeak/broadPeak.
+# Choose from the current filename, never the previously opened file.
+proc ::cndb::tracks::localKind {path choice} {
+    variable catalog
+    switch -- $choice {
+        BED {return bed}
+        Peaks {return peaks}
+        bedGraph {return bedgraph}
+        Auto {}
+        default {error "Choose Auto, BED, Peaks or bedGraph."}
+    }
+    set name [regsub -nocase {\.gz$} [file tail $path] ""]
+    if {[regexp -nocase {\.(narrowPeak|broadPeak)$} $name]} {return peaks}
+    if {[regexp -nocase {\.bedGraph$} $name]} {return bedgraph}
+    # ENCODE distributes peaks as accession.bed.gz. Only infer the
+    # signal column for known peak accessions in the bundled catalog.
+    if {[regexp -nocase {^(ENCFF[0-9]{3}[A-Z]{3})\.bed$} $name -> id]} {
+        set key [string toupper $id]
+        if {[regexp -line [format {^[PA]\t[^\t]+\t[^\t]+\t[^\t]+\t%s\t} $key] $catalog]} {
+            return peaks
+        }
+        error "Unknown ENCODE track. Choose BED for score or Peaks for signalValue."
+    }
+    if {[regexp -nocase {\.bed([5-9]|1[012])?$} $name]} {return bed}
+    error "Choose BED, Peaks or bedGraph for this filename."
+}
+
 proc ::cndb::tracks::load {{path ""}} {
     variable chromosome
     variable selected
@@ -274,7 +301,8 @@ proc ::cndb::tracks::load {{path ""}} {
             ::cndb::panel::message "Loading $selected from ENCODE…"
             set data [fetch $m $selected]
         } else {
-            set kind [expr {$format eq "BED" ? "peaks" : "bedgraph"}]
+            set kind [localKind $path $format]
+            set format Auto
             set data [local $m $path [string trim $chromosome] $kind]
         }
         overlay $m $data
@@ -289,7 +317,6 @@ proc ::cndb::tracks::browse {} {
     set path [tk_getOpenFile -parent $::cndb::panel::win -title "Open genomic track" \
         -filetypes {{{1D tracks} {.bed .bedGraph .bedgraph .narrowPeak .broadPeak .gz}} {{All files} *}}]
     if {$path ne ""} {
-        if {[regexp -nocase {\.bedgraph(\.gz)?$} $path]} {set ::cndb::tracks::format bedGraph}
         load $path
     }
 }
@@ -479,7 +506,7 @@ proc ::cndb::tracks::build {w} {
     ttk::label $row.title -text "Local track"
     ttk::label $row.c -text "Chromosome"
     ttk::entry $row.chr -width 8 -textvariable ::cndb::tracks::chromosome
-    ttk::combobox $row.type -state readonly -width 9 -values {BED bedGraph} -textvariable ::cndb::tracks::format
+    ttk::combobox $row.type -state readonly -width 9 -values {Auto BED Peaks bedGraph} -textvariable ::cndb::tracks::format
     ttk::button $row.browse -text "Open…" -command ::cndb::tracks::browse
     grid columnconfigure $row 0 -weight 1
     grid $row.title $row.c $row.chr $row.type $row.browse -sticky w -padx 4

@@ -80,7 +80,7 @@ proc ::cndb::tools::sync {} {
 
 proc ::cndb::tools::lockNavigation {} {
     set b $::cndb::panel::win.body
-    foreach key {release seek nav.previous nav.next nav.play nav.entry nav.go avg.radius
+    foreach key {release seek nav.previous nav.next nav.play nav.entry nav.go avg.radius avg.mode avg.ref
                  views.all views.a views.b views.other} {
         $b.$key state disabled
     }
@@ -137,6 +137,7 @@ proc ::cndb::tools::save {{path ""}} {
     variable progress
     set win $::cndb::panel::win
     if {$busy || $::cndb::panel::molecule < 0} {return}
+    if {![::cndb::panel::commitAverage]} {return}
     ::cndb::panel::stop
     ::cndb::rgb::restoreStill $::cndb::panel::molecule
     if {$::cndb::panel::resident && [molinfo top] == $::cndb::panel::molecule} {animate pause}
@@ -194,7 +195,7 @@ proc ::cndb::tools::build {b} {
         grid $w.$row -sticky ew -pady 2
     }
     foreach {row items} {quality {width Width 6 height Height 6 sky {Auto Skylight} 4 aa AA 4}
-                          range {first First 6 last Last 6 stride Step 4 fps FPS 4}} {
+                          range {first First 6 last Last 6 stride Step 4 fps {Movie FPS} 4}} {
         set r $w.$row
         set i 0
         foreach {key label size} $items {

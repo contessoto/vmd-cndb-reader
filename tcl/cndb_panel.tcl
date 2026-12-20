@@ -30,6 +30,12 @@ namespace eval ::cndb::panel {
     variable pending ""
     variable playing 0
     variable direction 1
+    variable playFPS 10
+    variable playMode Once
+    variable reverse 0
+    variable playFirst 0
+    variable playLast 0
+    variable rangeOwner -1
     variable mainPlayback 0
     variable suppressMain 0
     variable registered
@@ -105,7 +111,7 @@ proc ::cndb::panel::onTransport {args} {
         after idle [list ::cndb::panel::averageChanged $m $rep $r]
         return
     }
-    if {$suppressMain || $resident || $molecule < 0 || $::cndb::tools::busy} {return}
+    if {$suppressMain || $molecule < 0 || $::cndb::tools::busy} {return}
     switch -exact -- $::vmd_logfile {
         "animate forward" {set action forward}
         "animate reverse" {set action reverse}
@@ -116,6 +122,7 @@ proc ::cndb::panel::onTransport {args} {
         "animate goto -2" {set action last}
         default {return}
     }
+    if {$resident && !$::cndb::panel::playing} {return}
     after 0 [list ::cndb::panel::transport $molecule $action]
 }
 
@@ -125,8 +132,15 @@ proc ::cndb::panel::transport {m action} {
     variable last
     variable position
     variable mainPlayback
-    if {$m != $molecule || $resident || $::cndb::tools::busy || ![info exists ::cndb::streams($m)] ||
-        [molinfo top] != $m || $last < 1} {return}
+    variable playing
+    if {$m != $molecule || $::cndb::tools::busy || [molinfo top] != $m || $last < 1} {return}
+    # Resident trajectories are advanced natively by VMD Main. Stop our
+    # timer on takeover so the two transports cannot double-step.
+    if {$resident} {
+        if {$playing} {stop}
+        return
+    }
+    if {![info exists ::cndb::streams($m)]} {return}
     # A new VMD command supersedes the previous direction. Do not emit
     # another pause while handling the user's own command.
     set mainPlayback 0
@@ -424,7 +438,7 @@ proc ::cndb::panel::selectActive {} {
 proc ::cndb::panel::showControls {enabled} {
     variable win
     variable known
-    foreach widget {rule active release seek nav avg colors legend views details} {
+    foreach widget {rule active release seek nav playback avg colors legend views details} {
         if {$enabled || ([dict size $known] && $widget in {rule active release})} {
             grid $win.body.$widget
         } else {
@@ -538,7 +552,20 @@ proc ::cndb::panel::refresh {data} {
     set position [dict get $data position]
     set entry $position
     set slider $position
-    set last [expr {[dict get $data frames] - 1}]
+    variable rangeOwner
+    variable playFirst
+    variable playLast
+    set newLast [expr {[dict get $data frames] - 1}]
+    # An asynchronous resident read grows the range. Follow the last
+    # frame unless the user set a narrower bound on this trajectory.
+    if {$rangeOwner != $molecule || $newLast < $last} {
+        set rangeOwner $molecule
+        set playFirst 0
+        set playLast $newLast
+    } elseif {$newLast != $last && $playLast eq $last} {
+        set playLast $newLast
+    }
+    set last $newLast
     set limit "of $last"
     syncAverage
     if {$resident} {
@@ -557,6 +584,9 @@ proc ::cndb::panel::refresh {data} {
     $nav.previous state [expr {$position > 0 ? "!disabled" : "disabled"}]
     $nav.next state [expr {$position < $last ? "!disabled" : "disabled"}]
     $nav.play state [expr {$last ? "!disabled" : "disabled"}]
+    foreach control {fps mode reverse first last} {
+        $win.body.playback.$control state [expr {$last && !$::cndb::tools::busy ? "!disabled" : "disabled"}]
+    }
     $nav.entry state !disabled
     $nav.go state !disabled
     $win.body.release state !disabled
@@ -620,9 +650,6 @@ proc ::cndb::panel::seek {target} {
     variable last
     variable entry
     variable slider
-    variable pending
-    variable playing
-    variable direction
     variable mainPlayback
     if {$molecule < 0} {return}
     if {$mainPlayback && [molinfo top] != $molecule} {stop; return}
@@ -646,12 +673,62 @@ proc ::cndb::panel::seek {target} {
         message $reason 1
         return
     }
-    set next [expr {$position + $direction}]
-    if {$playing && $next >= 0 && $next <= $last} {
-        set pending [after 100 [list ::cndb::panel::seek $next]]
+}
+
+# One timer drives both streamed and resident panel playback. Advance one
+# frame per tick even on slow reads. Subtract actual read and redraw time
+# from the next delay rather than adding it on top of a fixed interval.
+proc ::cndb::panel::playTick {{starting 0}} {
+    variable playing
+    variable pending
+    variable playFirst
+    variable playLast
+    variable playFPS
+    variable playMode
+    variable position
+    variable last
+    variable direction
+    variable reverse
+    if {!$playing} {return}
+    set pending ""
+    set started [clock milliseconds]
+    if {![regexp {^[0-9]{1,3}$} $playFPS] || [scan $playFPS %d fps] != 1 ||
+        $fps < 1 || $fps > 120} {
+        stop
+        message "Choose a playback speed from 1 to 120 FPS." 1
+        return
+    }
+    if {![regexp {^[0-9]+$} $playFirst] || ![regexp {^[0-9]+$} $playLast] ||
+        [scan $playFirst %lld lo] != 1 || [scan $playLast %lld hi] != 1 ||
+        $lo > $hi || $hi > $last} {
+        stop
+        message "Choose a playback range between 0 and $last, first frame ≤ last frame." 1
+        return
+    }
+    set start [expr {$direction > 0 ? $lo : $hi}]
+    set end [expr {$direction > 0 ? $hi : $lo}]
+    if {$position < $lo || $position > $hi || $lo == $hi} {
+        set next $start
+    } elseif {$position != $end} {
+        set next [expr {$position+$direction}]
+    } elseif {$playMode eq "Ping-pong"} {
+        set direction [expr {-$direction}]
+        set reverse [expr {$direction < 0}]
+        set next [expr {$position+$direction}]
+    } elseif {$starting || $playMode eq "Loop"} {
+        set next $start
     } else {
         stop
+        return
     }
+    seek $next
+    if {!$playing} {return}
+    if {$lo == $hi || ($playMode eq "Once" && $position == $end)} {
+        stop
+        return
+    }
+    set delay [expr {max(1,round(1000.0/$fps)-([clock milliseconds]-$started))}]
+    set pending [after $delay ::cndb::panel::playTick]
 }
 
 proc ::cndb::panel::navigate {step} {
@@ -676,8 +753,13 @@ proc ::cndb::panel::scrub {value} {
 
 proc ::cndb::panel::togglePlay {} {
     variable playing
-    if {$playing} {stop; return}
-    startPlaying 1 0
+    variable reverse
+    if {$playing} {
+        commitAverage
+        stop
+        return
+    }
+    startPlaying [expr {$reverse ? -1 : 1}] 0
 }
 
 proc ::cndb::panel::startPlaying {step fromMain} {
@@ -685,14 +767,43 @@ proc ::cndb::panel::startPlaying {step fromMain} {
     variable playing
     variable mainPlayback
     variable direction
-    variable position
-    variable last
+    variable reverse
+    variable molecule
+    variable resident
+    variable suppressMain
+    if {$molecule < 0 || $::cndb::tools::busy} {return}
     stop
     set mainPlayback $fromMain
+    if {![commitAverage]} {stop; return}
+    if {$resident && [molinfo top] == $molecule} {
+        set suppressMain 1
+        try {animate pause} finally {set suppressMain 0}
+    }
     set direction $step
+    set reverse [expr {$step < 0}]
     set playing 1
     $win.body.nav.play configure -text Pause
-    seek [expr {($position + $step + $last + 1) % ($last + 1)}]
+    playTick 1
+}
+
+proc ::cndb::panel::playbackControls {b} {
+    set row [ttk::frame $b.playback]
+    grid $row -columnspan 3 -sticky ew -pady {6 0}
+    ttk::label $row.speed -text "Preview FPS"
+    ttk::spinbox $row.fps -from 1 -to 120 -width 4 -justify right -textvariable ::cndb::panel::playFPS
+    ttk::combobox $row.mode -width 9 -state readonly -values {Once Loop Ping-pong} \
+        -textvariable ::cndb::panel::playMode
+    ttk::checkbutton $row.reverse -text Reverse -variable ::cndb::panel::reverse \
+        -command {set ::cndb::panel::direction [expr {$::cndb::panel::reverse ? -1 : 1}]}
+    ttk::label $row.from -text From
+    ttk::label $row.to -text to
+    foreach {key var} {first playFirst last playLast} {
+        ttk::entry $row.$key -textvariable ::cndb::panel::$var -width 6 -justify right
+        bind $row.$key <FocusIn> ::cndb::panel::stop
+        bind $row.$key <Return> ::cndb::panel::togglePlay
+    }
+    pack $row.speed $row.fps $row.mode $row.reverse -side left -padx 3
+    pack $row.last $row.to $row.first $row.from -side right -padx 3
 }
 
 proc ::cndb::panel::show {} {
@@ -764,17 +875,18 @@ proc ::cndb::panel::show {} {
     ttk::button $nav.go -text Go -width 4 -command {::cndb::panel::navigate 0}
     ttk::label $nav.key -textvariable ::cndb::panel::key -anchor e
     grid $nav.previous $nav.play $nav.next $nav.frame $nav.entry $nav.limit $nav.go $nav.key -padx 2 -sticky ew
+    playbackControls $b
     set avg [ttk::frame $b.avg]
     grid $avg -columnspan 3 -sticky ew -pady {6 0}
     ttk::label $avg.label -text "Smoothing" -font TkHeadingFont
     ttk::label $avg.sign -text "±"
     ttk::spinbox $avg.radius -from 0 -to 100 -width 4 -justify right \
-        -textvariable ::cndb::panel::radius -command {::cndb::panel::applyAverage $::cndb::panel::molecule $::cndb::panel::radius}
-    bind $avg.radius <Return> {::cndb::panel::applyAverage $::cndb::panel::molecule $::cndb::panel::radius}
-    bind $avg.radius <FocusIn> ::cndb::panel::stop
+        -textvariable ::cndb::panel::radius -command ::cndb::panel::commitAverage
+    bind $avg.radius <Return> ::cndb::panel::commitAverage
     ttk::label $avg.unit -text "frames"
     ttk::label $avg.summary -textvariable ::cndb::panel::averageLabel
     pack $avg.label $avg.sign $avg.radius $avg.unit -side left -padx 4
+    alignmentControls $avg
     pack $avg.summary -side right -padx 4
     displayControls $b
     set views [ttk::frame $b.views]

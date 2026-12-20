@@ -87,10 +87,17 @@ proc ::cndb::geometryInfo {m mask} {
             if {$d > 0} {lappend distances $d}
         }
     }
+    # Changing the observation mask can rebuild the topology. Keep the
+    # original scale across seeks, including changes of smoothing radius.
+    variable spacingByMol
     set spacing 1.0
-    if {[llength $distances]} {
+    if {[info exists spacingByMol($m)]} {
+        set spacing $spacingByMol($m)
+    } elseif {[llength $distances]} {
         set spacing [lindex [lsort -real $distances] [expr {[llength $distances]/2}]]
     }
+    # Retain the unit fallback too if the first frame contains no usable bond.
+    set spacingByMol($m) $spacing
     if {$radius <= 0} {set radius 0.5}
     set groups {}
     set subtypes {}
@@ -295,6 +302,7 @@ proc ::cndb::structure_changed {array m operation} {
     variable settings
     variable views
     if {![info exists ::vmd_initialize_structure($m)] || !$::vmd_initialize_structure($m)} {
+        unset -nocomplain ::cndb::spacingByMol($m) ::cndb::pose($m) ::cndb::originalFrames($m)
         unset -nocomplain ::cndb::radii($m) pending($m) managed($m) model($m) settings($m) views($m)
         ::cndb::tracks::forget $m
         ::cndb::rgb::forget $m

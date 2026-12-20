@@ -4,6 +4,7 @@
 # graphics display list. A trailing Opaque command overrides the track
 # itself, both for the still batch and for the playback markers.
 namespace eval ::cndb::rgb {
+    variable indexPreview
     variable handles
     variable colors
     variable current
@@ -25,7 +26,7 @@ proc ::cndb::rgb::cancelSettle {m} {
 
 proc ::cndb::rgb::forget {m} {
     cancelSettle $m
-    foreach key {markers selection motionStyle moving backbone handles colors current} {
+    foreach key {markers selection motionStyle moving backbone handles colors current indexPreview} {
         unset -nocomplain [namespace current]::${key}($m)
     }
 }
@@ -114,6 +115,21 @@ proc ::cndb::rgb::motion {m visible geometry radius material} {
     variable backbone
     variable selection
     variable markers
+    # Index already has the right colors on the native backbone. Keep it
+    # visible throughout playback without allocating any signal markers.
+    if {[info exists ::cndb::rgb::indexPreview($m)]} {
+        if {![info exists backbone($m)]} {
+            set name [lindex $::cndb::managed($m) 0]
+            set rep [mol repindex $m $name]
+            if {$rep < 0} {return}
+            erase $m
+            set backbone($m) $name
+            set moving($m) {}
+            mol showrep $m $rep on
+        }
+        set current($m) [molinfo $m get frame]
+        return
+    }
     if {![info exists motionStyle($m)]} {set motionStyle($m) [motionStyles $m]}
     erase $m
     set ids [$visible get index]
@@ -194,6 +210,8 @@ proc ::cndb::rgb::paint {m {mode auto}} {
     set model $::cndb::model($m)
     set cfg $::cndb::settings($m)
     set geometry [dict get $model geometry]
+    set smooth [expr {$::cndb::panel::smoothView && $geometry eq "CustomNewTube"}]
+    set resolution [expr {$smooth ? 18 : 12}]
     set size [expr {[dict get $model spacing]*[dict get $cfg width]}]
     set all [atomselect $m all]
     set visible [atomselect $m [::cndb::visibleSelection $m]]
@@ -213,7 +231,7 @@ proc ::cndb::rgb::paint {m {mode auto}} {
                 set rgb [lrepeat $count {}]
                 foreach i $ids {lset rgb $i [lindex $colors($m) $i]}
             }
-            set samples [expr {min(24,max(4,int(12/[dict get $cfg width])),1000000/$count)}]
+            set samples [expr {min(24,max(4,int(($smooth ? 24 : 12)/[dict get $cfg width])),1000000/$count)}]
             lassign [::cndb::_curve [$all get {x y z}] $rgb $samples] xyz rgb
             set radius [expr {0.45*$size}]
         } else {
@@ -234,7 +252,7 @@ proc ::cndb::rgb::paint {m {mode auto}} {
     } else {
         set mat [graphics $m material $material]
     }
-    set batch [graphics $m spheretube $xyz radii [lrepeat [llength $xyz] $radius] colors $rgb drawtubes 0 resolution 12]
+    set batch [graphics $m spheretube $xyz radii [lrepeat [llength $xyz] $radius] colors $rgb drawtubes 0 resolution $resolution]
     set handles($m) [list $mat $batch]
     set current($m) [molinfo $m get frame]
 }
@@ -255,6 +273,8 @@ proc ::cndb::rgb::residentFrame {m} {
 }
 
 proc ::cndb::rgb::prepare {m} {
+    variable indexPreview
+    unset -nocomplain indexPreview($m)
     variable motionStyle
     unset -nocomplain motionStyle($m)
     variable colors
@@ -265,6 +285,16 @@ proc ::cndb::rgb::prepare {m} {
             lmap v [::cndb::tracks::channels $hex] {expr {$v/255.0}}
         }]
         set colors($m) [lmap band [dict get $track bands] {lindex $palette $band}]
+    } elseif {[dict get $cfg color] eq "Index"} {
+        # Read VMD's current scale without assigning any shared color IDs.
+        set first [colorinfo num]
+        set span [expr {[colorinfo max]-1-$first}]
+        set n [molinfo $m get numatoms]
+        set colors($m) {}
+        for {set i 0} {$i < $n} {incr i} {
+            lappend colors($m) [colorinfo rgb [expr {$first+int(double($i)*$span/($n-1))}]]
+        }
+        set indexPreview($m) 1
     } else {
         set palette {}
         dict for {name c} [dict get $cfg palette] {dict set palette $name [colorinfo rgb $c]}
@@ -353,6 +383,10 @@ proc ::cndb::rgb::exportScene {scene} {
             restoreMesh $m
         }
         if {[dict size $targets]} {display update}
+    }
+    # Native Index already uses VMD's exact palette and scale in Tachyon.
+    dict for {key m} $targets {
+        if {[info exists ::cndb::rgb::indexPreview($m)]} {dict unset targets $key}
     }
     if {[dict size $targets]} {colorMesh $scene $targets}
 }

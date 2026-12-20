@@ -6,6 +6,48 @@ namespace eval ::cndb::panel {
     variable surface AOChalky
     variable scaleName ""
     variable initialized 0
+    variable smoothView 0
+    variable previousMode ""
+}
+
+# VMD has one shader mode for the entire display. Never undo a later
+# change made in Display > Rendermode by the user.
+proc ::cndb::panel::restoreDisplayMode {} {
+    variable previousMode
+    variable smoothView
+    if {$previousMode ne "" && [display get rendermode] eq "GLSL"} {
+        display rendermode $previousMode
+    }
+    set smoothView 0
+    set previousMode ""
+}
+
+proc ::cndb::panel::smoothScene {} {
+    variable smoothView
+    variable previousMode
+    if {[::cndb::movie::busy]} {
+        set smoothView [expr {$previousMode ne ""}]
+        message "Finish the movie before changing the display mode." 1
+        return
+    }
+    stop
+    if {$smoothView} {
+        set previousMode [display get rendermode]
+        if {[catch {display rendermode GLSL}] || [display get rendermode] ne "GLSL"} {
+            set smoothView 0
+            set previousMode ""
+            message "GLSL is unavailable on this display." 1
+            return
+        }
+    } else {
+        restoreDisplayMode
+    }
+    foreach m [array names ::cndb::managed] {
+        if {$m in [molinfo list] && [dict get $::cndb::model($m) geometry] eq "CustomNewTube"} {
+            ::cndb::draw $m
+        }
+    }
+    display update
 }
 
 proc ::cndb::panel::fit {} {
@@ -127,6 +169,10 @@ proc ::cndb::panel::legend {} {
             -values [colorinfo scale methods]
         bind $bar.scale <<ComboboxSelected>> {
             color scale method $::cndb::panel::scaleName
+            foreach id [array names ::cndb::rgb::indexPreview] {
+                ::cndb::rgb::prepare $id
+                ::cndb::rgb::paint $id
+            }
             display update
         }
         ttk::label $bar.scope -text "Applies to the whole scene"
@@ -176,6 +222,11 @@ proc ::cndb::panel::displayControls {b} {
         foreach value $choices {
             $m.$key add radiobutton -label $value -value $value -variable ::cndb::panel::$key -command ::cndb::panel::applyAppearance
         }
+    }
+    if {![catch {display get rendermodes} modes] && "GLSL" in $modes} {
+        $m add separator
+        $m add checkbutton -label "Smooth view (GLSL, whole scene)" \
+            -variable ::cndb::panel::smoothView -command ::cndb::panel::smoothScene
     }
     ttk::button $colors.fit -text Fit -width 5 -command ::cndb::panel::fit
     ttk::radiobutton $colors.track -text Track -value Track \

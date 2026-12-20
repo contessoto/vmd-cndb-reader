@@ -199,6 +199,9 @@ proc ::cndb::draw {m} {
         set shape [list CPK [expr {1.8*$size/$atomRadius}] [expr {1.8*$size}] 24 24]
     }
     dict set model($m) geometry [lindex $shape 0]
+    if {$::cndb::panel::smoothView && [lindex $shape 0] eq "CustomNewTube"} {
+        set local 1
+    }
     if {$local} {
         ::cndb::rgb::prepare $m
         if {[lindex $shape 0] in {VDW CPK}} {
@@ -294,6 +297,9 @@ proc ::cndb::structure_changed {array m operation} {
         unset -nocomplain pending($m) managed($m) model($m) settings($m) views($m)
         ::cndb::tracks::forget $m
         ::cndb::rgb::forget $m
+        if {$::cndb::panel::smoothView && ![array size managed]} {
+            ::cndb::panel::restoreDisplayMode
+        }
         if {[info exists ::tk_version]} {::cndb::panel::queueSync $m}
     } elseif {![info exists managed($m)] &&
               [lindex [molinfo $m get filetype] 0] eq "cndb"} {

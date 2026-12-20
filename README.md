@@ -52,6 +52,13 @@ The width follows the median local bond spacing. If a chain breaks or sites
 are missing, the reader switches to bond-following spheres to avoid false
 connections. **Beads** provides a separate bead-and-bond view.
 
+On displays with GLSL, choose **Style → Smooth view (GLSL, whole scene)**
+for a denser, rounded NewTube preview while paused or rotating. Playback
+uses the lightweight backbone and restores the detail on pause. The shader
+affects the entire scene. Uncheck the option to restore the previous display
+mode. Use the panel's scale selector to refresh Index colors. For full
+skylight, shadows and antialiasing, use **Snapshot**.
+
 Use **Color by** to switch between Index, A/B or individual subtypes. Click
 the swatches to change compartment colors for this molecule. **Show**
 filters sites independently of the color mode. **Fit** resets the camera.

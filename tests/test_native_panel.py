@@ -194,6 +194,39 @@ if {[catch {
     if {[dict get [::cndb::stats $next] total] != 4 || $m ni [molinfo list]} {
         error "Previous snapshot lost or wrong root trajectory"
     }
+    if {"GLSL" in [display get rendermodes]} {
+        set menu $b.colors.style.menu
+        set original [display get rendermode]
+        set scale [colorinfo scale method]
+        set camera [molinfo $next get {rotate_matrix scale_matrix center_matrix}]
+        $menu invoke "Smooth view*"
+        if {[display get rendermode] ne "GLSL" || ![info exists ::cndb::rgb::indexPreview($next)] ||
+            [llength $::cndb::rgb::colors($next)] != 4 ||
+            [lindex $::cndb::rgb::colors($next) 0] ne [colorinfo rgb [colorinfo num]]} {
+            error "Missing smooth Index view"
+        }
+        ::cndb::rgb::paint $next motion
+        if {$::cndb::rgb::moving($next) ne {} || [info exists ::cndb::rgb::handles($next)] ||
+            ![mol showrep $next 0]} {error "Index playback must use only the native rep"}
+        ::cndb::rgb::restoreStill $next
+        ::cndb::rgb::exportScene smooth-index.dat
+        if {![info exists ::cndb::rgb::handles($next)] || [mol showrep $next 0]} {
+            error "Smooth view not restored after export"
+        }
+        $menu invoke "Smooth view*"
+        if {[display get rendermode] ne $original || [colorinfo scale method] ne $scale ||
+            [molinfo $next get {rotate_matrix scale_matrix center_matrix}] ne $camera ||
+            [info exists ::cndb::rgb::indexPreview($next)] || ![mol showrep $next 0]} {
+            error "Smooth view left scene changes"
+        }
+        $menu invoke "Smooth view*"
+        mol delete $next
+        mol delete $m
+        update
+        if {$::cndb::panel::smoothView || [display get rendermode] ne $original} {
+            error "Deleting the last chromosome left GLSL enabled"
+        }
+    }
     menu cndb_stream off
     puts $resultFile PANEL_PASS
 } why]} {puts $resultFile "PANEL_ERROR $why $::errorInfo"}

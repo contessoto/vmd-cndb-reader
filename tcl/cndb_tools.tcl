@@ -10,7 +10,6 @@ namespace eval ::cndb::tools {
     variable first 0
     variable last 0
     variable stride 1
-    variable newRange 1
     variable fps 24
     variable mp4 0
     variable outputMode dat
@@ -40,14 +39,6 @@ proc ::cndb::tools::page {name} {
     } else {
         set w $b.output
         if {$name eq "Movie"} {
-            variable newRange
-            if {$newRange} {
-                variable first
-                variable last
-                set first 0
-                set last $::cndb::panel::last
-                set newRange 0
-            }
             grid $w.range
             $w.title configure -text "Movie output"
             grid configure $w.title -columnspan 1
@@ -69,15 +60,23 @@ proc ::cndb::tools::page {name} {
 proc ::cndb::tools::movieFormat {} {
     variable outputMode
     variable imageType
+    variable mp4
     set w $::cndb::panel::win.body.output
     set r $w.actions
+    if {$outputMode ne "dat" && $mp4} {
+        grid $w.range.lfps
+        grid $w.range.fps
+    } else {
+        grid remove $w.range.lfps $w.range.fps
+    }
     if {$outputMode eq "dat"} {
-        grid remove $r.mp4 $r.format $w.range.lfps $w.range.fps
+        grid remove $r.mp4 $r.format
         grid $r.note
         $r.go configure -text "Export .dat only…"
     } else {
         grid remove $r.note
-        foreach widget [list $r.format $r.mp4 $w.range.lfps $w.range.fps] {grid $widget}
+        grid $r.format
+        grid $r.mp4
         set suffix [expr {$outputMode eq "both" ? " + .dat" : ""}]
         $r.go configure -text "Export $imageType$suffix…"
     }
@@ -95,7 +94,8 @@ proc ::cndb::tools::sync {} {
         $b.title.[string tolower $tab] state [expr {$enabled ? "!disabled" : "disabled"}]
     }
     set progress ""
-    set ::cndb::tools::newRange 1
+    # Initialize on attach, even if Movie is already visible. Subsequent
+    # tab changes preserve edits. panel::refresh follows incoming frames.
     set first 0
     set last $::cndb::panel::last
     set stride 1
@@ -246,7 +246,8 @@ proc ::cndb::tools::build {b} {
     ttk::combobox $r.format -state readonly -values {TGA BMP PPM PNG} -width 5 \
         -textvariable ::cndb::tools::imageType
     bind $r.format <<ComboboxSelected>> ::cndb::tools::movieFormat
-    ttk::checkbutton $r.mp4 -text "Also MP4" -variable ::cndb::tools::mp4
+    ttk::checkbutton $r.mp4 -text "Also MP4" -variable ::cndb::tools::mp4 \
+        -command ::cndb::tools::movieFormat
     if {!$mp4} {$r.mp4 configure -text "MP4 unavailable" -state disabled}
     ttk::label $r.status -textvariable ::cndb::tools::progress -wraplength 214
     ttk::button $r.cancel -text Cancel -state disabled -command ::cndb::tools::cancel

@@ -102,11 +102,20 @@ if {[catch {
     }
     $actions.format set PNG
     event generate $actions.format <<ComboboxSelected>>
-    foreach {key value} {first 0 last 4 stride 2 fps 6} {
+    foreach {key value} {first 0 last 4 stride 2} {
         $b.output.range.$key delete 0 end
         $b.output.range.$key insert 0 $value
     }
-    set ::cndb::tools::mp4 0
+    $b.output.range.fps delete 0 end
+    if {[$actions.mp4 instate selected]} {
+        if {![winfo ismapped $b.output.range.fps]} {error "Missing MP4 frame rate"}
+        file mkdir invalid
+        if {[::cndb::tools::save [file normalize invalid]] ne "" ||
+            $::cndb::panel::status ne "Enter a positive frame rate."} {error "MP4 accepted blank FPS"}
+        $actions.mp4 invoke
+        update
+    }
+    if {[winfo ismapped $b.output.range.fps]} {error "Image-only sequence prompted for FPS"}
     exportAndWait $b $m cancelled 1
     ::cndb::panel::applyAverage $m 0
     $b.avg.radius set 1
@@ -114,6 +123,9 @@ if {[catch {
     if {[::cndb::alignment $m] ne "{Center of mass} 3"} {error "Movie lost the reference"}
     if {[::cndb::movie::encoder] ne ""} {
         $b.output.actions.mp4 invoke
+        update
+        if {![winfo ismapped $b.output.range.fps]} {error "MP4 did not restore FPS input"}
+        $b.output.range.fps insert 0 6
         exportAndWait $b $m video
     }
     set camera [molinfo $m get {rotate_matrix scale_matrix center_matrix global_matrix}]
@@ -182,7 +194,7 @@ if {[catch {
     if {![$b.output.dat instate selected]} {error "Lost DAT selection"}
     $b.output.images invoke
     update
-    if {![winfo ismapped $b.output.actions.mp4] || ![winfo ismapped $b.output.range.fps]} {
+    if {![winfo ismapped $b.output.actions.mp4] || [winfo ismapped $b.output.range.fps] != $::cndb::tools::mp4} {
         error "Image controls did not return"
     }
     puts $resultFile EXPORT_PASS
@@ -193,18 +205,9 @@ quit
 """
 
 
-@pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
-def test_native_export(tmp_path, launcher):
-    image = pytest.importorskip("PIL.Image")
-    path = tmp_path / "rotating.cndb"
-    with h5py.File(path, "w") as hdf:
-        x = np.arange(-4, 5, dtype="f4")
-        hdf["types"] = np.array(["A1"] * 5 + ["B1"] * 4, dtype="S2")
-        for i, angle in enumerate(np.linspace(0, np.pi / 2, 5), 1):
-            hdf[str(i)] = np.column_stack((x * np.cos(angle), x * np.sin(angle), x * 0))
-
+def run_gui_export(tmp_path, launcher, path, program):
     script = tmp_path / "export.tcl"
-    script.write_text(EXPORT_TEST)
+    script.write_text(program)
     env = dict(HOME=str(tmp_path), PATH="/usr/bin:/bin:/usr/sbin:/sbin", TEST_INPUT=str(path))
     log = tmp_path / "vmd.log"
     with log.open("w") as out, subprocess.Popen(
@@ -219,6 +222,85 @@ def test_native_export(tmp_path, launcher):
     status = tmp_path / "export-result.txt"
     assert code == 0 and status.exists(), log.read_text()
     assert status.read_text().strip() == "EXPORT_PASS", status.read_text()
+    return log
+
+
+@pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
+def test_export_empty_opener_and_disjoint_masks(tmp_path, launcher):
+    path = tmp_path / "missing.cndb"
+    frames = np.full((5, 6, 3), np.nan, dtype="f4")
+    triangle = np.array([[0, 0, 0], [3, 0, 0], [0, 3, 0]])
+    for i in range(1, 5):
+        offset = 0 if i < 3 else 3
+        frames[i, offset:offset+3] = triangle + [10*i, 0, 0]
+    with h5py.File(path, "w") as hdf:
+        for i, frame in enumerate(frames):
+            hdf[str(i+1)] = frame
+
+    run_gui_export(tmp_path, launcher, path, r"""
+        # Inspect coordinates at the actual scene write, before VMD restores frame zero.
+        proc checkCenter {command op} {
+            set i [lindex $command 2]
+            if {[::cndb::smooth $::m] != ($::mode eq "smoothed")} {error "Wrong smoothing radius"}
+            set atoms [atomselect $::m {user > 0.5}]
+            try {
+                if {[$atoms num] != ($i ? 3 : 0)} {error "Wrong mask at $i"}
+                if {!$i} {return}
+                set x [expr {$::mode eq "raw" ? 10*$i+1 : 11}]
+                if {[veclength [vecsub [measure center $atoms weight mass] [list $x 1 0]]] > 1e-5} {
+                    error "Unexpected center in $::mode at $i"
+                }
+            } finally {$atoms delete}
+        }
+        after 300 {
+            set resultFile [open export-result.txt w]
+            if {[catch {
+                menu cndb_quick on
+                update
+                set b .cndb_stream.body
+                trace add execution ::cndb::render::saveScene enter checkCenter
+                foreach mode {default smoothed raw} {
+                    $b.title.source invoke
+                    set ::cndb::panel::source $env(TEST_INPUT)
+                    $b.inspect invoke
+                    update
+                    set m $::cndb::panel::molecule
+                    $b.title.movie invoke
+                    if {$mode eq "smoothed"} {$b.avg.radius set 1}
+                    if {$mode eq "raw"} {
+                        $b.avg.mode set Original
+                        event generate $b.avg.mode <<ComboboxSelected>>
+                    }
+                    file mkdir $mode
+                    set dir [::cndb::tools::save [file normalize $mode]]
+                    if {$::cndb::tools::busy} {vwait ::cndb::tools::busy}
+                    if {![string match "Sequence complete.*" $::cndb::panel::status] ||
+                        [llength [glob -nocomplain [file join $dir *.dat]]] != 5 ||
+                        [dict get [::cndb::stats $m] position] != 0} {
+                        error "$mode failed: $::cndb::panel::status"
+                    }
+                    if {$mode ne "raw" && [::cndb::alignment $m] ne "{Center of mass} 1"} {
+                        error "Wrong automatic reference"
+                    }
+                }
+                puts $resultFile EXPORT_PASS
+            } why]} {puts $resultFile "EXPORT_ERROR $why $::errorInfo"}
+            close $resultFile
+            quit
+        }
+    """)
+
+
+@pytest.mark.skipif(os.getenv("VMD_CNDB_TEST_GUI") != "1", reason="Requires a graphical session")
+def test_native_export(tmp_path, launcher):
+    image = pytest.importorskip("PIL.Image")
+    path = tmp_path / "rotating.cndb"
+    with h5py.File(path, "w") as hdf:
+        x = np.arange(-4, 5, dtype="f4")
+        hdf["types"] = np.array(["A1"] * 5 + ["B1"] * 4, dtype="S2")
+        for i, angle in enumerate(np.linspace(0, np.pi / 2, 5), 1):
+            hdf[str(i)] = np.column_stack((x * np.cos(angle), x * np.sin(angle), x * 0))
+    log = run_gui_export(tmp_path, launcher, path, EXPORT_TEST)
 
     def read_png(filename):
         with image.open(filename) as png:

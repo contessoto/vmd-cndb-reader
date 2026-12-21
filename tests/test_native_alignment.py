@@ -97,6 +97,51 @@ def test_mask_alignment_and_stable_radius(launcher, tmp_path):
     """)
 
 
+def test_disjoint_centers_over_http(launcher, tmp_path):
+    path = tmp_path / "disjoint.cndb"
+    xyz = np.full((4, 5, 3), np.nan, dtype="f4")
+    xyz[0, :3] = [[1, 2, 3], [4, 2, 3], [1, 8, 3]]
+    xyz[1, 3:] = [[10, -2, 17], [14, 6, 19]]
+    xyz[2, 2:] = [[4, 5, 6], [7, 8, 9], [10, 11, 12]]
+    with h5py.File(path, "w") as f:
+        for i, frame in enumerate(xyz):
+            f[str(i+1)] = frame
+    with range_server(path) as (url, requests):
+        run_vmd(launcher, tmp_path, url, r"""
+            set m [::cndb::open $env(SOURCE)]
+            set a [atomselect $m all]
+            set out [open poses.bin wb]
+            proc save {i} {
+                ::cndb::frame $::m $i
+                puts -nonewline $::out [binary format f* [concat {*}[$::a get {x y z user}]]]
+            }
+            ::cndb::alignment $m {Center of mass}
+            save 1
+            if {![catch {::cndb::alignment $m RMSD}] || [::cndb::alignment $m] ne "{Center of mass} 0"} {
+                error "Disjoint RMSD changed alignment"
+            }
+            save 2
+            ::cndb::smooth $m 1
+            save 1
+            save 3
+            ::cndb::smooth $m 0
+            ::cndb::alignment $m Original
+            save 1
+            close $out
+            $a delete
+        """)
+    assert requests
+    poses = np.fromfile(tmp_path / "poses.bin", "f4").reshape(5, 5, 4)
+    np.testing.assert_array_equal(poses[:, :, 3], np.isfinite(xyz[[1, 2, 1, 3, 1], :, 0]))
+    # No overlap uses the separate centroids. One shared site anchors frame 2.
+    centered = xyz[1, 3:] - xyz[1, 3:].mean(0) + xyz[0, :3].mean(0)
+    anchored = xyz[2, 2:] - xyz[2, 2] + xyz[0, 2]
+    np.testing.assert_allclose(poses[0, 3:, :3], centered)
+    np.testing.assert_allclose(poses[1, 2:, :3], anchored)
+    np.testing.assert_allclose(poses[2, 3:, :3], (centered + anchored[1:]) / 2)
+    np.testing.assert_array_equal(poses[4, 3:, :3], xyz[1, 3:])
+
+
 def test_degenerate_fit_is_transactional(launcher, tmp_path):
     path = tmp_path / "line.cndb"
     rotating(path)

@@ -57,8 +57,8 @@ static int optimal_rotation(double s[3][3], double rot[3][3]) {
   return 1;
 }
 
-/* Fit common observations only. Apply the rigid motion to every observed
- * site, including those absent in the reference. Keep empty frames empty. */
+/* Prefer common observations for the fit. Apply the rigid motion to every
+ * observed site, including those absent in the reference. */
 static int align_xyz(Tcl_Interp *interp, int mode, float *xyz, const float *ref, size_t size) {
   double src[3]={0}, dst[3]={0}, rot[3][3]={{1,0,0},{0,1,0},{0,0,1}};
   int common=0, seen=0;
@@ -70,8 +70,25 @@ static int align_xyz(Tcl_Interp *interp, int mode, float *xyz, const float *ref,
     common++;
   }
   if (!seen) return TCL_OK;
-  if (!common) return tcl_error(interp, "No sites shared with the reference frame. Choose another reference.");
-  for (int k=0; k<3; k++) {src[k]/=common; dst[k]/=common;}
+  if (common) {
+    for (int k=0; k<3; k++) {src[k]/=common; dst[k]/=common;}
+  } else {
+    /* Disjoint masks still define two centroids, but no RMSD rotation. */
+    if (mode != ALIGN_CENTER)
+      return tcl_error(interp, "No sites shared with the reference frame. Try Center of mass or choose another reference.");
+    int refseen=0;
+    for (size_t i=0; i<size; i+=3) {
+      if (!isnan(xyz[i])) {
+        for (int k=0; k<3; k++) src[k]+=xyz[i+k];
+      }
+      if (!isnan(ref[i])) {
+        for (int k=0; k<3; k++) dst[k]+=ref[i+k];
+        refseen++;
+      }
+    }
+    if (!refseen) return tcl_error(interp, "Empty reference. Choose a frame with observed sites.");
+    for (int k=0; k<3; k++) {src[k]/=seen; dst[k]/=refseen;}
+  }
   if (mode == ALIGN_RMSD) {
     double s[3][3]={{0}};
     for (size_t i=0; i<size; i+=3) {

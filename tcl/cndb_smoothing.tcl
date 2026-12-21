@@ -106,7 +106,7 @@ proc ::cndb::panel::syncAverage {} {
 }
 
 # Commit entry edits even when Tk buttons do not take keyboard focus (macOS).
-proc ::cndb::panel::commitAverage {} {
+proc ::cndb::panel::commitAverage {{modeSelected 0}} {
     variable molecule
     variable radius
     variable alignMode
@@ -117,11 +117,14 @@ proc ::cndb::panel::commitAverage {} {
         ![winfo exists $win.body.avg] || $::cndb::tools::busy} {return 1}
     # Let a user select a nonempty reference before enabling the fit.
     set desired [expr {$alignMode eq "Original" ? [list Original 0] : [list $alignMode $reference]}]
-    if {$radius eq [::cndb::smooth $molecule] && $desired eq [::cndb::alignment $molecule]} {return 1}
+    # Selecting Original explicitly opts out of deferred centering on an
+    # empty frame. Editing only the smoothing radius must keep it pending.
+    set applyPose [expr {$modeSelected || $desired ne [::cndb::alignment $molecule]}]
+    if {$radius eq [::cndb::smooth $molecule] && !$applyPose} {return 1}
     if {[catch {
         if {$radius eq ""} {error "Enter a smoothing radius from 0 to 100."}
         ::cndb::smooth $molecule $radius
-        ::cndb::alignment $molecule $alignMode $reference
+        if {$applyPose} {::cndb::alignment $molecule $alignMode $reference}
     } reason]} {
         set appliedAverage {}
         syncAverage

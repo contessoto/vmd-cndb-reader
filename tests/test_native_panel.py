@@ -208,6 +208,35 @@ if {[catch {
     $b.nav.play invoke
     $b.nav.play invoke
     if {$::cndb::panel::playing || $::cndb::panel::pending ne ""} {error "Pause failed"}
+
+    # Select the three-frame stream from a single-frame molecule with Movie
+    # already open. The first return to Movie must keep the edited range.
+    set other [::cndb::open $env(TEST_ROOT)]
+    ::cndb::panel::attach $other
+    $b.title.movie invoke
+    update
+    set r $b.output.range
+    if {[$r.last get] != 0} {error "Expected single-frame movie"}
+    $b.active current 0
+    event generate $b.active <<ComboboxSelected>>
+    update
+    if {$::cndb::panel::molecule != $m ||
+        [list [$r.first get] [$r.last get] [$r.stride get]] ne {0 2 1}} {
+        error "Movie range did not follow the active molecule"
+    }
+    foreach {key value} {first 1 last 1 stride 2} {
+        $r.$key delete 0 end
+        $r.$key insert 0 $value
+    }
+    $b.title.snapshot invoke
+    update
+    $b.title.movie invoke
+    update
+    if {[list [$r.first get] [$r.last get] [$r.stride get]] ne {1 1 2}} {
+        error "Movie range changed after switching tabs"
+    }
+    $b.title.source invoke
+    mol delete $other
     $b.release invoke
     if {![$b.views.a instate disabled]} {error "Filter enabled without a stream"}
     if {$m ni [molinfo list] || ![catch {::cndb::stats $m}]} {error "Snapshot failed"}

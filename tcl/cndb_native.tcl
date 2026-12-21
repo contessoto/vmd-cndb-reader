@@ -48,14 +48,29 @@ proc ::cndb::open {path args} {
     }
 }
 
-proc ::cndb::frame {m pos} {
+proc ::cndb::frame {m pos {fromPanel 0}} {
     variable streams
     variable infoByMol
+    variable pose
     if {![info exists streams($m)] || $m ni [molinfo list]} {error "CNDB session is closed"}
     ::cndb::reps::flush $m
     # Validate and fetch the entire requested frame before editing the view.
     set radius [expr {[info exists ::cndb::radii($m)] ? $::cndb::radii($m) : 0}]
     set data [$streams($m) frame $pos $radius {*}[alignment $m]]
+    # An empty opener defers the panel's default until the first visible
+    # frame, which may be reached during export. Resolve it before drawing
+    # or fitting the camera, without unlocking alignment edits mid-movie.
+    if {$fromPanel && ![info exists pose($m)] && [dict get $infoByMol($m) frames] > 1 &&
+        [dict get $data observed]} {
+        set ref [dict get $data position]
+        if {[dict exists $infoByMol($m) firstObserved]} {set ref [dict get $infoByMol($m) firstObserved]}
+        # A raw frame already matches itself. A window must be fitted
+        # before averaging, even at the reference position.
+        if {$radius || $ref != [dict get $data position]} {
+            set data [$streams($m) frame $pos $radius {Center of mass} $ref]
+        }
+        set pose($m) [list {Center of mass} $ref]
+    }
     set total [dict get $infoByMol($m) total]
     set complete [expr {[dict get $data observed] == $total}]
     set redraw [expr {[dict exists $infoByMol($m) observed] &&

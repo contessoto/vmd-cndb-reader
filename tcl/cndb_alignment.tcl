@@ -145,7 +145,7 @@ proc ::cndb::panel::alignmentControls {avg} {
         -textvariable ::cndb::panel::alignMode
     ttk::label $avg.refLabel -text Ref
     ttk::entry $avg.ref -width 5 -justify right -textvariable ::cndb::panel::reference
-    bind $avg.mode <<ComboboxSelected>> ::cndb::panel::commitAverage
+    bind $avg.mode <<ComboboxSelected>> {::cndb::panel::commitAverage 1}
     bind $avg.ref <Return> ::cndb::panel::commitAverage
     bind $avg.ref <FocusOut> ::cndb::panel::commitAverage
     bind $avg.radius <FocusOut> ::cndb::panel::commitAverage

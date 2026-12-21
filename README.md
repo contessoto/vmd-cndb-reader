@@ -172,8 +172,8 @@ as needed, then choose one of the three **Movie output** modes.
   and scene together.
 
 Both image modes offer Targa (`.tga`, the default), BMP, PPM and PNG.
-**Also MP4** encodes the selected image format at **Movie FPS** when FFmpeg
-with H.264 support is present. **Snapshot** still saves a single PNG.
+With FFmpeg and H.264 support, select **Also MP4** to set **Movie FPS**
+and encode the image sequence. **Snapshot** saves a single PNG.
 
 Keep the view fixed during export. **Cancel** preserves completed files,
 including a saved scene if its image is still rendering. The reader returns
@@ -206,12 +206,16 @@ lower the effective rate. Movie range, stride and output FPS are independent.
 
 For multi-frame trajectories, the panel defaults to **Center of mass**.
 Each frame is translated to match the center of **Ref** (zero-based, default
-0). When the initial streamed frame is empty, the first nonempty frame viewed
-becomes the reference. **RMSD** also rotates each frame to minimize the distances
-between corresponding sites. The fit uses equally weighted sites observed
-in both frames, independent of the display filter. It needs at least three
-noncollinear sites and a unique rotation. Standalone Tcl reads preserve the
-stored coordinates until alignment is requested, for example with
+0). When the initial streamed frame is empty, the first nonempty frame
+reached during viewing or export becomes the reference. The fit gives
+equal weight to sites observed in both frames, independent of the display
+filter. If the frames have no sites in common, **Center of mass** matches
+the centers of their respective observed sites. Empty frames stay empty.
+
+**RMSD** also rotates each frame to minimize distances between corresponding
+sites. It requires at least three noncollinear sites in common and a unique
+rotation. Standalone Tcl reads preserve the stored coordinates until
+alignment is requested, for example with
 `::cndb::alignment $m {Center of mass} 0`.
 
 The reader fits the raw frames **before** averaging. In a resident trajectory

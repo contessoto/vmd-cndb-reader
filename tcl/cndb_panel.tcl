@@ -668,8 +668,8 @@ proc ::cndb::panel::seek {target} {
     variable entry
     variable slider
     variable mainPlayback
-    if {$molecule < 0} {return}
-    if {$mainPlayback && [molinfo top] != $molecule} {stop; return}
+    if {$molecule < 0} {return 0}
+    if {$mainPlayback && [molinfo top] != $molecule} {stop; return 0}
     if {[catch {
         if {![regexp {^[0-9]+$} $target] || [scan $target %lld index] != 1 || $index > $last} {
             error "Enter a frame position between 0 and $last."
@@ -678,7 +678,7 @@ proc ::cndb::panel::seek {target} {
             if {$resident} {
                 molinfo $molecule set frame $index
             } else {
-                ::cndb::frame $molecule $index
+                ::cndb::frame $molecule $index 1
             }
         }
         refresh [currentStats]
@@ -688,8 +688,9 @@ proc ::cndb::panel::seek {target} {
         set slider $position
         if {[llength [info commands ::molinfo]] && $molecule ni [molinfo list]} {release}
         message $reason 1
-        return
+        return 0
     }
+    return 1
 }
 
 # One timer drives both streamed and resident panel playback. Advance one

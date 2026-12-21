@@ -51,10 +51,10 @@ proc ::cndb::movie::start {folder first last stride fps width height sky aa make
     set ffmpeg ""
     if {!$datOnly} {
         if {$imageType ni {PNG TGA BMP PPM}} {error "Choose a supported image format."}
-        set fps [string trim $fps]
-        if {![regexp {^[0-9]+(\.[0-9]+)?$} $fps] || [scan $fps %f rate] != 1 ||
-            $rate <= 0 || $rate >= Inf} {error "Enter a positive frame rate."}
         if {$makeMP4} {
+            set fps [string trim $fps]
+            if {![regexp {^[0-9]+(\.[0-9]+)?$} $fps] || [scan $fps %f rate] != 1 ||
+                $rate <= 0 || $rate >= Inf} {error "Enter a positive frame rate."}
             set ffmpeg [encoder]
             if {$ffmpeg eq ""} {error "FFmpeg is unavailable. Choose an image sequence instead."}
         }
@@ -97,10 +97,9 @@ proc ::cndb::movie::seek {index} {
         error "The active molecule changed during export."
     }
     ::cndb::panel::stop
-    ::cndb::panel::seek $index
-    if {$::cndb::panel::position != $index ||
+    if {![::cndb::panel::seek $index] || $::cndb::panel::position != $index ||
         [dict get [::cndb::panel::currentStats] position] != $index} {
-        error "Could not load frame $index."
+        error "Could not load frame $index. $::cndb::panel::status"
     }
     display update
     display update ui

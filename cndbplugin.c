@@ -46,7 +46,12 @@
 typedef struct { char *key; off_t offset; } frame_t;
 typedef struct { long long start, end; char chain_id[8]; } ndb_site_t;
 typedef struct {
-  hid_t file, group, spatial;
+  char version[32];
+  int packed, indexed, root_table;
+} format_t;
+typedef struct {
+  hid_t file, group, spatial, coordinates;
+  format_t format;
   FILE *text;
   int n, nf, current, nb, failed;
   int has_genomic_positions, needs_choice;
@@ -108,6 +113,162 @@ static int shape(hid_t d,int rank,hsize_t *dims) {
   int ok=H5Sget_simple_extent_ndims(s)==rank && H5Sget_simple_extent_dims(s,dims,NULL)>=0;
   H5Sclose(s);return ok?0:-1;
 }
+
+/* Read a scalar attribute written by h5py as fixed ASCII or variable UTF-8.
+ * An absent attribute is distinct from a malformed one. */
+static int string_attr(hid_t object, const char *name, char *out, size_t size) {
+  htri_t present = H5Aexists(object, name);
+  if (present <= 0) return present;
+  hid_t attr = H5Aopen(object, name, H5P_DEFAULT);
+  if (attr < 0) return -1;
+  hid_t type = H5Aget_type(attr), space = H5Aget_space(attr);
+  int result = -1;
+  if (type < 0 || space < 0 || H5Sget_simple_extent_npoints(space) != 1 ||
+      H5Tget_class(type) != H5T_STRING) goto done;
+  if (H5Tis_variable_str(type) > 0) {
+    char *value = NULL;
+    if (H5Aread(attr, type, &value) >= 0 && value && strlen(value) < size) {
+      strcpy(out, value);
+      result = 1;
+    }
+    if (value) H5free_memory(value);
+  } else {
+    size_t width = H5Tget_size(type);
+    if (!width || width >= size || H5Aread(attr, type, out) < 0) goto done;
+    out[width] = 0;
+    while (width && out[width-1] == ' ') out[--width] = 0;
+    result = 1;
+  }
+done:
+  if (type >= 0) H5Tclose(type);
+  if (space >= 0) H5Sclose(space);
+  H5Aclose(attr);
+  return result;
+}
+
+static int version_attr(hid_t obj, char *dest, size_t size) {
+  int status = string_attr(obj, "format_version", dest, size);
+  if (!status && (H5Aexists(obj, "format") > 0 || H5Aexists(obj, "format_name") > 0))
+    status = string_attr(obj, "version", dest, size);
+  return status;
+}
+
+/* Version describes the coordinate layout; index presence is independent.
+ * Older archives have no version or put it only on /Header. */
+static int read_format(hid_t file, format_t *format) {
+  int found = version_attr(file, format->version, sizeof(format->version));
+  if (!found && H5Lexists(file, "/Header", H5P_DEFAULT) > 0) {
+    hid_t header = H5Oopen(file, "/Header", H5P_DEFAULT);
+    if (header < 0) return -1;
+    found = version_attr(header, format->version, sizeof(format->version));
+    H5Oclose(header);
+  }
+  if (found < 0) return error("Malformed CNDB version attribute");
+  if (!found) strcpy(format->version, "legacy");
+  else {
+    const char *s = format->version;
+    if (*s < '0' || *s > '3') return error("Unsupported CNDB version");
+    format->packed = *s++ == '3';
+    for (int part = 0; *s; part++) {
+      if (part == 2 || *s++ != '.' || !isdigit((unsigned char)*s))
+        return error("Malformed or unsupported CNDB version");
+      while (isdigit((unsigned char)*s)) s++;
+    }
+  }
+  format->indexed = H5Lexists(file, "/_index", H5P_DEFAULT) > 0;
+  format->root_table = !format->packed && H5Lexists(file, "/_cndb_offsets", H5P_DEFAULT) > 0;
+  return 0;
+}
+
+#ifdef VMDCNDB_STREAM
+/* A compact index or tensor is local to the selected trajectory. Don't
+ * download an entire legacy JSON index to discover these files. */
+static cndb_catalog *legacy_catalog(hid_t file, const format_t *format) {
+  if (!format->indexed || format->packed || format->root_table ||
+      !strcmp(format->version, "2.1") || !strncmp(format->version, "2.1.", 4)) return NULL;
+  return cndb_catalog_load(file);
+}
+#endif
+
+/* A trajectory in v3 stores one tensor rather than a group of frame links. */
+static int packed_group(hid_t group) {
+  return H5Lexists(group, "coordinates", H5P_DEFAULT) > 0 &&
+         H5Lexists(group, "frame_ids", H5P_DEFAULT) > 0;
+}
+
+/* Compact tables are optional. If a count marker is present it must match
+ * the corresponding HDF5 group; otherwise use the directory instead. */
+static int matching_count(hid_t object, const char *name, unsigned long long expected) {
+  htri_t present = H5Aexists(object, name);
+  if (present <= 0) return !present;
+  hid_t attr = H5Aopen(object, name, H5P_DEFAULT);
+  if (attr < 0) return 0;
+  hid_t space = H5Aget_space(attr);
+  unsigned long long count;
+  int matches = space >= 0 && H5Sget_simple_extent_npoints(space) == 1 &&
+      H5Aread(attr, H5T_NATIVE_ULLONG, &count) >= 0 && count == expected;
+  if (space >= 0) H5Sclose(space);
+  H5Aclose(attr);
+  return matches;
+}
+
+/* v3 frame_ids and v2.1 _cndb_offsets[:,0] are the original source labels,
+ * not row positions. In particular, gaps must not be filled or renumbered.
+ * Never dereference externally supplied object addresses as coordinates. */
+static int read_frame_labels(handle_t *h, hsize_t expected) {
+  int packed = h->format.packed;
+  const char *name = packed ? "frame_ids" : "_cndb_offsets";
+  hid_t d = H5Dopen2(h->group, name, H5P_DEFAULT);
+  if (d < 0) return -1;
+  hid_t t = H5Dget_type(d), file_space = -1, memory = -1;
+  hsize_t dims[2];
+  char prefix[16] = "";
+  int result = -1;
+  if (t < 0 || H5Tget_class(t) != H5T_INTEGER || H5Tget_size(t) != 8 ||
+      shape(d, packed ? 1 : 2, dims) || (!packed && dims[1] != 2) ||
+      !dims[0] || dims[0] > 10000000 || (packed && dims[0] != expected) ||
+      string_attr(d, "prefix", prefix, sizeof(prefix)) < 0 ||
+      (*prefix && strcmp(prefix, "t_"))) goto done;
+  if (!packed) {
+    if (!matching_count(h->group, "frame_count", dims[0])) goto done;
+    if (!h->format.root_table || H5Aexists(d, "link_count") > 0) {
+      H5G_info_t spatial;
+      if (H5Gget_info(h->spatial, &spatial) < 0 ||
+          (!h->format.root_table && dims[0] != spatial.nlinks) ||
+          !matching_count(d, "link_count", spatial.nlinks)) goto done;
+    }
+  }
+  hid_t memory_type = H5Tget_sign(t) == H5T_SGN_2 ? H5T_NATIVE_LLONG : H5T_NATIVE_ULLONG;
+  file_space = H5Dget_space(d);
+  if (file_space < 0) goto done;
+  unsigned long long ids[2048], last = 0;
+  for (hsize_t row = 0; row < dims[0]; ) {
+    hsize_t start[] = {row, 0};
+    hsize_t count[] = {dims[0] - row, 1};
+    if (count[0] > 2048) count[0] = 2048;
+    memory = H5Screate_simple(1, count, NULL);
+    if (memory < 0 ||
+        H5Sselect_hyperslab(file_space, H5S_SELECT_SET, start, NULL, count, NULL) < 0 ||
+        H5Dread(d, memory_type, memory, file_space, H5P_DEFAULT, ids) < 0) goto done;
+    H5Sclose(memory);
+    memory = -1;
+    for (hsize_t i = 0; i < count[0]; i++, row++) {
+      if (ids[i] > LLONG_MAX || (row && ids[i] <= last)) goto done;
+      char key[40];
+      snprintf(key, sizeof(key), "%s%llu", prefix, ids[i]);
+      if (add_frame(h, key, 0)) goto done;
+      last = ids[i];
+    }
+  }
+  result = 0;
+done:
+  if (memory >= 0) H5Sclose(memory);
+  if (file_space >= 0) H5Sclose(file_space);
+  if (t >= 0) H5Tclose(t);
+  H5Dclose(d);
+  return result;
+}
+
 typedef struct { handle_t *reader; int discover_groups; } frame_scan_t;
 
 static herr_t index_frame(hid_t group, const char *name, const H5L_info_t *link, void *data) {
@@ -125,19 +286,19 @@ static herr_t index_frame(hid_t group, const char *name, const H5L_info_t *link,
   if (H5Oget_info_by_name(group, name, &info, H5P_DEFAULT) < 0)
 #endif
     return numeric ? error("Cannot inspect a CNDB frame link") : 0;
-  if (numeric && info.type == H5O_TYPE_DATASET)
+  if (!h->format.packed && numeric && info.type == H5O_TYPE_DATASET)
     return add_frame(h, name, 0);
   if (!scan->discover_groups || info.type != H5O_TYPE_GROUP) return 0;
 
   hid_t candidate = H5Gopen2(group, name, H5P_DEFAULT);
   if (candidate < 0) return -1;
-  hid_t spatial = H5Gopen2(candidate, "spatial_position", H5P_DEFAULT);
-  if (spatial < 0) {
+  hid_t spatial = h->format.packed ? -1 : H5Gopen2(candidate, "spatial_position", H5P_DEFAULT);
+  if (h->format.packed ? !packed_group(candidate) : spatial < 0) {
     H5Gclose(candidate);
     return 0;
   }
   if (h->group >= 0) {
-    H5Gclose(spatial);
+    if (spatial >= 0) H5Gclose(spatial);
     H5Gclose(candidate);
     h->needs_choice = 1;
     return error("Multiple trajectories. Choose one in CNDB Trajectory or set VMDCNDB_TRAJECTORY");
@@ -260,7 +421,19 @@ done:
   return result;
 }
 
-static int load_coordinates(handle_t *h, const char *key, float *coords) {
+static int load_coordinates(handle_t *h, int pos, float *coords) {
+  const char *key = h->frames[pos].key;
+  if (h->coordinates >= 0) {
+    hsize_t start[3] = {(hsize_t)pos, 0, 0}, count[3] = {1, (hsize_t)h->n, 3};
+    hid_t selection = H5Dget_space(h->coordinates), memory = H5Screate_simple(2, count + 1, NULL);
+    int result = -1;
+    if (selection >= 0 && memory >= 0 &&
+        H5Sselect_hyperslab(selection, H5S_SELECT_SET, start, NULL, count, NULL) >= 0)
+      result = H5Dread(h->coordinates, H5T_NATIVE_FLOAT, memory, selection, H5P_DEFAULT, coords);
+    if (selection >= 0) H5Sclose(selection);
+    if (memory >= 0) H5Sclose(memory);
+    return result;
+  }
   hid_t dataset = H5Dopen2(h->spatial, key, H5P_DEFAULT);
   if (dataset < 0) return error("Cannot open coordinate dataset");
   hsize_t dims[2];
@@ -281,7 +454,7 @@ static int select_observed_frame(handle_t *h, const char *key) {
   while (index < h->nf && strcmp(h->frames[index].key, key)) index++;
   if (index == h->nf) return error("VMDCNDB_OBSERVED_FRAME must name an existing source frame");
   h->observed_xyz = calloc((size_t)h->n, 3 * sizeof(float));
-  if (!h->observed_xyz || load_coordinates(h, key, h->observed_xyz) < 0) return -1;
+  if (!h->observed_xyz || load_coordinates(h, index, h->observed_xyz) < 0) return -1;
 
   int kept = 0;
   for (int i = 0; i < h->n; i++) {
@@ -305,14 +478,17 @@ static int select_observed_frame(handle_t *h, const char *key) {
 }
 
 static int open_groups(handle_t *h, const char *want) {
+  if ((!want || !*want) && h->format.root_table) want = "/";
   if (want && !strcmp(want, "/")) {
     h->group = H5Gopen2(h->file, "/", H5P_DEFAULT);
+    if (h->format.packed) return h->group >= 0 && packed_group(h->group) ? 0 : -1;
     h->spatial = H5Gopen2(h->file, "/", H5P_DEFAULT);
     return (h->group < 0 || h->spatial < 0) ? -1 : 0;
   }
   if(want && *want) {
     h->group=H5Gopen2(h->file,want,H5P_DEFAULT);
     if(h->group<0)return error("Requested trajectory group does not exist");
+    if (h->format.packed) return packed_group(h->group) ? 0 : error("Missing packed trajectory");
     h->spatial=H5Gopen2(h->group,"spatial_position",H5P_DEFAULT);
     if(h->spatial<0)return error("Requested group lacks spatial_position");
   } else {
@@ -320,22 +496,53 @@ static int open_groups(handle_t *h, const char *want) {
      * requires an explicit choice even if it has only one nested group. */
     int n = collect(h, h->file, 1);
     if (n < 0) return -1;
-    if (n && h->group >= 0) {
+    int root = h->format.packed ? packed_group(h->file) : n > 0;
+    if (root && h->group >= 0) {
       h->needs_choice = 1;
       return error("Set VMDCNDB_TRAJECTORY to / or a named trajectory group");
     }
-    if (n) return open_groups(h, "/");
+    if (root) return open_groups(h, "/");
     if (h->group < 0) return error("No CNDB frames or trajectory groups found");
   }
-  return (h->group < 0 || h->spatial < 0) ? -1 : 0;
+  return (h->group < 0 || (!h->format.packed && h->spatial < 0)) ? -1 : 0;
 }
 
-static int read_hdf_structure(handle_t *h) {
+static int packed_structure(handle_t *h) {
+  hid_t d = h->coordinates = H5Dopen2(h->group, "coordinates", H5P_DEFAULT);
+  if (d < 0) return -1;
+  hid_t type = H5Dget_type(d);
+  hsize_t dims[3];
+  int valid = type >= 0 && H5Tget_class(type) == H5T_FLOAT &&
+              (H5Tget_size(type) == 4 || H5Tget_size(type) == 8) &&
+              !shape(d, 3, dims) && dims[1] > 0 && dims[1] < INT_MAX && dims[2] == 3;
+  if (type >= 0) H5Tclose(type);
+  if (!valid || read_frame_labels(h, dims[0]) < 0)
+    return error("Invalid v3 coordinates or frame_ids");
+  h->n = (int)dims[1];
+  return 0;
+}
+
+static int classic_structure(handle_t *h) {
+  if (H5Lexists(h->group, "_cndb_offsets", H5P_DEFAULT) > 0) {
+    h->format.indexed = 1;
+    /* Legacy HDF5 link counts require walking an interleaved B-tree. Trust
+     * the compact label table unless the published frame count disagrees.
+     * H5Dopen by source key still verifies each selected frame. */
+    if (!h->nf && read_frame_labels(h, 0) < 0) {
+      while (h->nf) free(h->frames[--h->nf].key);
+    }
+  }
   if(!h->nf && collect(h,h->spatial,0)<=0)return error("No numeric coordinate frames");
   hid_t d=H5Dopen2(h->spatial,h->frames[0].key,H5P_DEFAULT);if(d<0)return -1;
   hsize_t dims[2];int valid=shape(d,2,dims)==0 && dims[1]==3 && dims[0]>0 && dims[0]<INT_MAX;
   H5Dclose(d);if(!valid)return error("Coordinates must have shape (n_beads, 3)");
-  h->n=(int)dims[0];h->atoms=calloc((size_t)h->n,sizeof(*h->atoms));if(!h->atoms)return -1;
+  h->n=(int)dims[0];
+  return 0;
+}
+
+static int read_hdf_structure(handle_t *h) {
+  if ((h->format.packed ? packed_structure(h) : classic_structure(h)) < 0) return -1;
+  h->atoms=calloc((size_t)h->n,sizeof(*h->atoms));if(!h->atoms)return -1;
   for(int i=0;i<h->n;i++)atom_default(&h->atoms[i],i);
   if (read_genomic_positions(h) < 0 || read_types(h) < 0) return -1;
   return 0;
@@ -355,7 +562,8 @@ static int single_group(const char *name, void *data) {
 static int open_url(handle_t *h, const char *path, const char *choice) {
   h->file = cndb_http_open(path);
   if (h->file < 0) return error("Unable to open remote CNDB via HTTP Range");
-  cndb_catalog *catalog = cndb_catalog_load(h->file);
+  if (read_format(h->file, &h->format) < 0) return -1;
+  cndb_catalog *catalog = legacy_catalog(h->file, &h->format);
   if (catalog && (!choice || !*choice)) {
     choice = NULL;
     if (cndb_catalog_names(catalog, single_group, &choice) < 0 || !choice) {
@@ -380,7 +588,8 @@ static int open_hdf(handle_t *h, const char *path, int remote) {
 #endif
   } else {
     h->file=H5Fopen(path,H5F_ACC_RDONLY,H5P_DEFAULT);if(h->file<0)return -1;
-    if (open_groups(h, choice) < 0 || read_hdf_structure(h) < 0) return -1;
+    if (read_format(h->file, &h->format) < 0 || open_groups(h, choice) < 0 ||
+        read_hdf_structure(h) < 0) return -1;
   }
   const char *observed = getenv("VMDCNDB_OBSERVED_FRAME");
   if (observed && *observed) return select_observed_frame(h, observed);
@@ -480,6 +689,7 @@ static int text_frame(handle_t *h,off_t pos,float *xyz,int first) {
   free(line);return rc?rc:(i==h->n?0:error("NDB frame bead count changed"));
 }
 static int open_text(handle_t *h,const char *path) {
+  strcpy(h->format.version, "ndb");
   h->text=fopen(path,"r");if(!h->text)return -1;
   char *line=NULL;size_t cap=0;off_t start=-1;int count=0;char key[128]="1";
   while(1) {
@@ -523,7 +733,7 @@ static int bonds(handle_t *h) {
 }
 static handle_t *new_reader(void) {
   handle_t *h=calloc(1,sizeof(*h));if(!h)return NULL;
-  h->file=h->group=h->spatial=-1;h->scale=1;
+  h->file=h->group=h->spatial=h->coordinates=-1;h->scale=1;
   const char *sc = getenv("VMDCNDB_SCALE");
   if (sc && *sc) {
     char *end;
@@ -573,7 +783,7 @@ static int read_frame(void *p,int n,molfile_timestep_t *ts) {
     memcpy(ts->coords, h->observed_xyz, (size_t)n * 3 * sizeof(float));
   } else if(h->text) {
     if(text_frame(h,h->frames[h->current].offset,ts->coords,0))goto fail;
-  } else if (load_coordinates(h, key, ts->coords) < 0) goto fail;
+  } else if (load_coordinates(h, h->current, ts->coords) < 0) goto fail;
   for(size_t i=0;i<(size_t)n*3;i++) {
     ts->coords[i]=(float)(ts->coords[i]*h->scale);
     if (!isfinite(ts->coords[i])) {
@@ -597,6 +807,7 @@ static void close_reader(void *p) {
   free(h->atoms);free(h->from);free(h->to);free(h->sites);free(h->observed_xyz);
   free(h->intervals);
   if(h->text)fclose(h->text);
+  if (h->coordinates >= 0) H5Dclose(h->coordinates);
   if(h->spatial>=0)H5Gclose(h->spatial);if(h->group>=0)H5Gclose(h->group);if(h->file>=0)H5Fclose(h->file);free(h);
 }
 static molfile_plugin_t plugin;

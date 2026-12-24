@@ -32,6 +32,21 @@ the NDB visual viewer catalog. The bundled fallback contains 80 public links
 from Foldpark’s NDB catalog and the NDB checkout. Opening them requires the
 server to be reachable.
 
+The reader detects legacy and indexed HDF5 files, CNDB 2.1 compact frame
+tables and CNDB 3.0 coordinate arrays. The streaming panel shows the
+declared version and index presence separately. In Tcl, use
+`dict get [::cndb::stats $m] format_version` and
+`dict get [::cndb::stats $m] indexed`. Files without a version marker
+report `legacy`; local text files report `ndb`. The slider counts positions
+from zero, while the displayed source IDs retain gaps and `t_` prefixes.
+
+Public Dropbox file shares, Google Drive file links and OneDrive shares
+are translated to download links when recognized. A direct HTTPS link
+is preferable. The final host must return the original file bytes with
+HTTP 206 and a matching Content-Range. Sign-in pages, download confirmation
+screens and hosts that ignore Range cannot stream. In those cases download
+the file explicitly and open the local copy.
+
 Click **All ENCODE** from any tab to clear the model filter and browse all
 56 physical models. In **Source → ENCODE**, search by sample,
 sample and assembly (e.g. `A673_GRCh38`), file (`ENCFF837YND`) or ENCSR ID.

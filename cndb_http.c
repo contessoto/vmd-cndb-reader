@@ -211,6 +211,9 @@ static H5FD_t *open_remote(const char *url, unsigned flags, hid_t fapl, haddr_t 
   if (!file->curl) goto failed;
 #define SET(option, value) do { if (curl_easy_setopt(file->curl, option, value) != CURLE_OK) goto failed; } while (0)
   SET(CURLOPT_URL, url);
+#if LIBCURL_VERSION_NUM >= 0x073d00
+  SET(CURLOPT_DISALLOW_USERNAME_IN_URL, 1L);
+#endif
   SET(CURLOPT_FOLLOWLOCATION, 1L);
   SET(CURLOPT_MAXREDIRS, 5L);
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -306,6 +309,87 @@ static const H5FD_class_t http_class = {
   .fl_map = H5FD_FLMAP_SINGLE
 };
 
+/* Only rewrite recognized public sharing pages. Direct URLs, including
+ * signed object URLs, must be passed byte for byte to libcurl. No credentials
+ * or confirmation cookies are collected; final responses must still be 206. */
+static const char *share_path(const char *url, const char *base) {
+  size_t n = strlen(base);
+  return strncasecmp(url, base, n) ? NULL : url + n;
+}
+
+static const char *parameter(const char *query, const char *key) {
+  size_t n = strlen(key);
+  while (query && *query && *query != '#') {
+    if (strncmp(query, key, n) == 0 && query[n] == '=') return query + n + 1;
+    query += strcspn(query, "&#");
+    if (*query == '&') query++;
+  }
+  return NULL;
+}
+
+static size_t token_length(const char *s) {
+  if (!s) return 0;
+  size_t n = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+  return !s[n] || strchr("/?&#", s[n]) ? n : 0;
+}
+
+char *cndb_download_url(const char *url) {
+  if (!url) return NULL;
+  const char *origin = strstr(url, "://");
+  if (!origin || strcspn(origin + 3, "@/?#") < strcspn(origin + 3, "/?#")) return NULL;
+  const char *query = url + strcspn(url, "?#");
+  size_t path_length = (size_t)(query - url);
+  if (*query == '?') query++;
+  const char *drive = share_path(url, "https://drive.google.com/");
+  const char *dropbox = share_path(url, "https://www.dropbox.com/");
+  if (!dropbox) dropbox = share_path(url, "https://dropbox.com/");
+  const char *one = share_path(url, "https://onedrive.live.com/");
+  const char *short_one = share_path(url, "https://1drv.ms/");
+  if (drive && (!strncmp(drive, "file/d/", 7) || !strncmp(drive, "open?", 5))) {
+    const char *id = !strncmp(drive, "file/d/", 7) ? drive + 7 : parameter(query, "id");
+    const char *key = parameter(query, "resourcekey");
+    size_t n = token_length(id), k = token_length(key);
+    if (!n || n > 1024 || (key && (!k || k > 1024))) return NULL;
+    if (id == drive + 7 && id[n] == '/') {
+      const char *suffix = id + n + 1;
+      size_t width = strcspn(suffix, "?#");
+      if (width && suffix[width-1] == '/') width--;
+      if (width && !(width == 4 && !strncmp(suffix, "view", 4)) &&
+          !(width == 7 && !strncmp(suffix, "preview", 7))) return strdup(url);
+    }
+    char *result = malloc(n + k + 96);
+    if (result) snprintf(result, n + k + 96,
+                         "https://drive.google.com/uc?export=download&id=%.*s%s%.*s",
+                         (int)n, id, key ? "&resourcekey=" : "", (int)k, key ? key : "");
+    return result;
+  }
+  int shared_dropbox = dropbox && (!strncmp(dropbox, "s/", 2) || !strncmp(dropbox, "scl/fi/", 7));
+  int shared_one = short_one || (one && (*one == '?' || !strncmp(one, "redir?", 6) ||
+                                 !strncmp(one, "view?", 5) || !strncmp(one, "edit?", 5)));
+  if (!shared_dropbox && !shared_one) return strdup(url);
+  size_t size = strlen(url);
+  if (size > SIZE_MAX - 16) return NULL;
+  char *out = malloc(size + 16);
+  if (!out) return NULL;
+  memcpy(out, url, path_length);
+  char *next = out + path_length;
+  *next++ = '?';
+  while (*query && *query != '#') {
+    size_t n = strcspn(query, "&#");
+    int replace = shared_dropbox ? (!strncmp(query, "dl=", 3) || !strncmp(query, "raw=", 4))
+                                 : !strncmp(query, "download=", 9);
+    if (n && !replace) {
+      memcpy(next, query, n);
+      next += n;
+      *next++ = '&';
+    }
+    query += n;
+    if (*query == '&') query++;
+  }
+  strcpy(next, shared_dropbox ? "dl=1" : "download=1");
+  return out;
+}
+
 hid_t cndb_http_open(const char *url) {
   if (driver_id < 0 || H5Iget_type(driver_id) != H5I_VFL)
     driver_id = H5FDregister(&http_class);
@@ -313,8 +397,10 @@ hid_t cndb_http_open(const char *url) {
   hid_t fapl = H5Pcreate(H5P_FILE_ACCESS);
   if (fapl < 0) return H5I_INVALID_HID;
   hid_t file = H5I_INVALID_HID;
-  if (H5Pset_driver(fapl, driver_id, NULL) >= 0)
-    file = H5Fopen(url, H5F_ACC_RDONLY, fapl);
+  char *download = cndb_download_url(url);
+  if (download && H5Pset_driver(fapl, driver_id, NULL) >= 0)
+    file = H5Fopen(download, H5F_ACC_RDONLY, fapl);
+  free(download);
   H5Pclose(fapl);
   return file;
 }

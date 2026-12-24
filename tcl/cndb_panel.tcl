@@ -583,6 +583,15 @@ proc ::cndb::panel::refresh {data} {
         set key "Source ID   [dict get $data frame_id]"
     }
     set details "[dict get $data observed] / [dict get $data total] sites observed"
+    if {[dict exists $data format_version]} {
+        set version [dict get $data format_version]
+        if {$version eq "ndb"} {
+            append details "    ·    NDB"
+        } else {
+            append details "    ·    CNDB $version"
+            if {[dict get $data indexed]} {append details " (indexed)"}
+        }
+    }
     if {[dict get $data requests] > 0} {
         append details [format "    ·    %.2f MB streamed in %d requests" \
             [expr {[dict get $data bytes]/1e6}] [dict get $data requests]]

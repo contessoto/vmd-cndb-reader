@@ -9,6 +9,7 @@ typedef struct {
   char *source;
   hid_t file;
   cndb_catalog *catalog;
+  format_t format;
   Tcl_Obj *names;
   int remote, text, refs, has_root;
 } source_t;
@@ -99,6 +100,13 @@ static int append_key(const char *key, void *data) {
 
 static herr_t inspect_link(hid_t parent, const char *key, const H5L_info_t *info, void *data) {
   source_t *src = data;
+  if (src->format.packed) {
+    hid_t group = H5Gopen2(parent, key, H5P_DEFAULT);
+    if (group < 0) return 0;
+    int present = packed_group(group);
+    H5Gclose(group);
+    return present ? append_name(key, src->names) : 0;
+  }
   if (!src->has_root && digits(frame_number(key))) {
     hid_t frame = H5Dopen2(parent, key, H5P_DEFAULT);
     if (frame >= 0) {
@@ -132,7 +140,6 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
       tcl_error(interp, "Unable to open remote CNDB. Check HTTPS and HTTP 206 byte-range support.");
       goto fail;
     }
-    src->catalog = cndb_catalog_load(src->file);
   } else if (H5Fis_hdf5(path) > 0) {
     src->file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
     if (src->file < 0) goto fail;
@@ -147,7 +154,17 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
     append_name("/", src->names);
     return src;
   }
-  if (src->remote && cndb_calu_recovery(src->file)) {
+  if (read_format(src->file, &src->format) < 0) {
+    tcl_error(interp, "Unsupported or malformed CNDB version.");
+    goto fail;
+  }
+  if (src->format.packed && packed_group(src->file) && append_name("/", src->names)) goto fail;
+  if (src->remote) src->catalog = legacy_catalog(src->file, &src->format);
+  if (src->format.root_table) {
+    /* CNDB 2.1 root-only trajectories advertise their frame table here.
+     * Walking their HDF5 group could touch metadata beside every frame. */
+    if (append_name("/", src->names)) goto fail;
+  } else if (src->remote && cndb_calu_recovery(src->file)) {
     /* Other links include incomplete groups. These seven have been checked
      * independently for topology, time axis and first/interior/last frames. */
     for (int chr = 1; chr <= 7; chr++) {
@@ -223,6 +240,8 @@ static Tcl_Obj *structure_dict(handle_t *h) {
   put_value(result, "genomic", genomic);
   put_value(result, "total", Tcl_NewIntObj(h->n));
   put_value(result, "frames", Tcl_NewIntObj(h->nf));
+  put_value(result, "format_version", Tcl_NewStringObj(h->format.version, -1));
+  put_value(result, "indexed", Tcl_NewBooleanObj(h->format.indexed));
   return result;
 }
 
@@ -241,7 +260,7 @@ static int read_scaled(Tcl_Interp *interp, handle_t *h, int pos, float *coords) 
   frame_t *frame = h->frames + pos;
   int rc;
   H5E_BEGIN_TRY {
-    rc = h->text ? text_frame(h, frame->offset, coords, 0) : load_coordinates(h, frame->key, coords);
+    rc = h->text ? text_frame(h, frame->offset, coords, 0) : load_coordinates(h, pos, coords);
   } H5E_END_TRY;
   if (rc < 0) return tcl_error(interp, "Cannot read frame or its topology changed");
   for (int i = 0; i < h->n; i++) {
@@ -484,6 +503,7 @@ static int start_session(Tcl_Interp *interp, interpreter_t *state, source_t *src
     if (open_text(h, src->source) < 0) goto fail;
   } else {
     h->file = H5Freopen(src->file);
+    h->format = src->format;
     if (h->file < 0 || open_stream_groups(h, name, src->catalog) < 0) goto fail;
   }
   if (bonds(h) < 0) goto fail;
@@ -501,6 +521,13 @@ fail:
 
 static int source_cmd(ClientData data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]) {
   interpreter_t *state = data;
+  if (objc == 3 && !strcmp(Tcl_GetString(objv[1]), "download_url")) {
+    char *url = cndb_download_url(Tcl_GetString(objv[2]));
+    if (!url) return tcl_error(interp, "Invalid file sharing URL");
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(url, -1));
+    free(url);
+    return TCL_OK;
+  }
   if (objc == 2 && !strcmp(Tcl_GetString(objv[1]), "release")) {
     source_release(state->last);
     state->last = NULL;

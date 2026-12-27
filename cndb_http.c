@@ -13,8 +13,8 @@
 #include <string.h>
 #include <strings.h>
 
-#define BLOCK_SIZE (64u * 1024u)
-#define BLOCK_COUNT 128u
+#define BLOCK_SIZE (32u * 1024u)
+#define BLOCK_COUNT 256u
 #define MAX_TRANSFER (4u * 1024u * 1024u)
 
 typedef unsigned long long offset_t;
@@ -197,8 +197,19 @@ static herr_t close_remote(H5FD_t *fd) {
   return 0;
 }
 
+#define CNDB_PROBE "cndb.initial.transfer"
 static H5FD_t *open_remote(const char *url, unsigned flags, hid_t fapl, haddr_t maxaddr) {
   if (flags != H5F_ACC_RDONLY || !url) return NULL;
+  /* A synchronous H5Fopen takes ownership of an already verified transport.
+   * Remove the one-use property before the file's access list is retained. */
+  if (fapl > 0 && H5Pexist(fapl, CNDB_PROBE) > 0) {
+    remote_t **pending = NULL;
+    if (H5Pget(fapl, CNDB_PROBE, &pending) < 0 || H5Premove(fapl, CNDB_PROBE) < 0 ||
+        !pending || !*pending) return NULL;
+    remote_t *ready = *pending;
+    *pending = NULL;
+    return &ready->base;
+  }
   int secure = !strncasecmp(url, "https://", 8);
   if (!secure && strncasecmp(url, "http://", 7)) return NULL;
   remote_t *file = calloc(1, sizeof(*file));
@@ -390,7 +401,8 @@ char *cndb_download_url(const char *url) {
   return out;
 }
 
-hid_t cndb_http_open(const char *url) {
+hid_t cndb_http_open(const char *url, void **native) {
+  *native = NULL;
   if (driver_id < 0 || H5Iget_type(driver_id) != H5I_VFL)
     driver_id = H5FDregister(&http_class);
   if (driver_id < 0) return H5I_INVALID_HID;
@@ -398,11 +410,50 @@ hid_t cndb_http_open(const char *url) {
   if (fapl < 0) return H5I_INVALID_HID;
   hid_t file = H5I_INVALID_HID;
   char *download = cndb_download_url(url);
-  if (download && H5Pset_driver(fapl, driver_id, NULL) >= 0)
-    file = H5Fopen(download, H5F_ACC_RDONLY, fapl);
+  remote_t *probe = download ? (remote_t *)open_remote(download, H5F_ACC_RDONLY, 0, 0) : NULL;
+  if (probe && probe->size >= 8 && !memcmp(probe->cache[0].data, "CNDB5\r\n\032", 8)) {
+    *native = probe;
+  } else if (probe) {
+    remote_t **pending = &probe;
+    if (H5Pset_driver(fapl, driver_id, NULL) >= 0 &&
+        H5Pinsert2(fapl, CNDB_PROBE, sizeof(pending), &pending,
+                   NULL, NULL, NULL, NULL, NULL, NULL) >= 0)
+      file = H5Fopen(download, H5F_ACC_RDONLY, fapl);
+    if (probe) close_remote(&probe->base);
+  }
   free(download);
   H5Pclose(fapl);
   return file;
+}
+
+void cndb_raw_close(void *handle) {
+  if (handle) close_remote(handle);
+}
+
+void cndb_raw_stats(void *handle, offset_t *requests, offset_t *bytes, offset_t *size) {
+  remote_t *r = handle;
+  if (requests) *requests = r->requests;
+  if (bytes) *bytes = r->bytes;
+  if (size) *size = r->size;
+}
+
+int cndb_raw_read(void *handle, offset_t offset, size_t length, void *dest) {
+  remote_t *r = handle;
+  if (!length || !dest || offset > r->size || length > r->size - offset) return -1;
+  if (!offset && length <= BLOCK_SIZE) {
+    memcpy(dest, r->cache[0].data, length);
+    return 0;
+  }
+  /* CNDB 5 already describes exact intervals. Avoid the HDF5 page cache,
+   * which would pull unrelated frames on both sides of the selection. */
+  while (length) {
+    size_t n = length < 64u*1024*1024 ? length : 64u*1024*1024;
+    if (fetch(r, offset, n, dest)) return -1;
+    dest = (unsigned char *)dest + n;
+    offset += n;
+    length -= n;
+  }
+  return 0;
 }
 
 static remote_t *remote_handle(hid_t file) {

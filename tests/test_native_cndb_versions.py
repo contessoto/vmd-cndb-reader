@@ -103,7 +103,7 @@ def test_frame_ids_and_sparse_packed_replicas(launcher, tmp_path):
 def test_reject_unknown_version(tmp_path, launcher):
     path = tmp_path / "future.cndb"
     with h5py.File(path, "w") as hdf:
-        hdf.attrs["format_version"] = "4.0"
+        hdf.attrs["format_version"] = "6.0"
         hdf["1"] = np.ones((3, 3))
     result = run_vmd(launcher, tmp_path, str(path), """
         if {![catch {::cndb::open $env(SOURCE)} why]} {error "Accepted future version"}

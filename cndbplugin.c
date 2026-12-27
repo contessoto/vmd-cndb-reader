@@ -51,6 +51,9 @@ typedef struct {
 } format_t;
 typedef struct {
   hid_t file, group, spatial, coordinates;
+#ifdef VMDCNDB_STREAM
+  struct binary_track *binary;
+#endif
   format_t format;
   FILE *text;
   int n, nf, current, nb, failed;
@@ -153,9 +156,13 @@ static int version_attr(hid_t obj, char *dest, size_t size) {
   return status;
 }
 
+#ifdef VMDCNDB_STREAM
+static int check_hybrid_header(hid_t file, const char *path, int remote, int hybrid);
+#endif
+
 /* Version describes the coordinate layout; index presence is independent.
  * Older archives have no version or put it only on /Header. */
-static int read_format(hid_t file, format_t *format) {
+static int read_format(hid_t file, format_t *format, const char *path, int remote) {
   int found = version_attr(file, format->version, sizeof(format->version));
   if (!found && H5Lexists(file, "/Header", H5P_DEFAULT) > 0) {
     hid_t header = H5Oopen(file, "/Header", H5P_DEFAULT);
@@ -167,8 +174,9 @@ static int read_format(hid_t file, format_t *format) {
   if (!found) strcpy(format->version, "legacy");
   else {
     const char *s = format->version;
-    if (*s < '0' || *s > '3') return error("Unsupported CNDB version");
-    format->packed = *s++ == '3';
+    if (*s < '0' || *s > '4' || (*s == '4' && strcmp(s, "4.0") && strcmp(s, "4.1")))
+      return error("Unsupported CNDB version");
+    format->packed = *s++ >= '3';
     for (int part = 0; *s; part++) {
       if (part == 2 || *s++ != '.' || !isdigit((unsigned char)*s))
         return error("Malformed or unsupported CNDB version");
@@ -176,6 +184,19 @@ static int read_format(hid_t file, format_t *format) {
     }
   }
   format->indexed = H5Lexists(file, "/_index", H5P_DEFAULT) > 0;
+  if (format->version[0] == '4') {
+    hid_t props = H5Fget_create_plist(file);
+    hsize_t block = 0;
+    int valid = props >= 0 && H5Pget_userblock(props, &block) >= 0;
+    if (props >= 0) H5Pclose(props);
+    if (!valid || (!strcmp(format->version, "4.1") && block != 16384))
+      return error("Invalid CNDB 4 user block");
+    format->indexed = block == 16384;
+#ifdef VMDCNDB_STREAM
+    if (format->indexed && check_hybrid_header(file, path, remote, !strcmp(format->version, "4.1")))
+      return error("Damaged CNDB 4 directory");
+#endif
+  }
   format->root_table = !format->packed && H5Lexists(file, "/_cndb_offsets", H5P_DEFAULT) > 0;
   return 0;
 }
@@ -225,6 +246,8 @@ static int read_frame_labels(handle_t *h, hsize_t expected) {
   char prefix[16] = "";
   int result = -1;
   if (t < 0 || H5Tget_class(t) != H5T_INTEGER || H5Tget_size(t) != 8 ||
+      (!strcmp(h->format.version, "4.0") &&
+       (H5Tget_sign(t) != H5T_SGN_2 || H5Dget_offset(d) == HADDR_UNDEF)) ||
       shape(d, packed ? 1 : 2, dims) || (!packed && dims[1] != 2) ||
       !dims[0] || dims[0] > 10000000 || (packed && dims[0] != expected) ||
       string_attr(d, "prefix", prefix, sizeof(prefix)) < 0 ||
@@ -370,11 +393,13 @@ static int read_types(handle_t *h) {
 /* VMD's beta and occupancy fields are floats. Keep the original intervals
  * for genomic tracks, as float32 loses single-base resolution above 2^24. */
 static int read_genomic_positions(handle_t *h) {
-  htri_t present = H5Lexists(h->group, "genomic_position", H5P_DEFAULT);
+  const char *name = H5Lexists(h->group, "_ndb_genomic_intervals", H5P_DEFAULT) > 0
+      ? "_ndb_genomic_intervals" : "genomic_position";
+  htri_t present = H5Lexists(h->group, name, H5P_DEFAULT);
   if (present == 0) return 0;
   if (present < 0) return -1;
 
-  hid_t dataset = H5Dopen2(h->group, "genomic_position", H5P_DEFAULT);
+  hid_t dataset = H5Dopen2(h->group, name, H5P_DEFAULT);
   if (dataset < 0) return error("Cannot open genomic_position dataset");
   hid_t datatype = H5Dget_type(dataset);
   H5T_class_t kind = datatype >= 0 ? H5Tget_class(datatype) : H5T_NO_CLASS;
@@ -421,7 +446,51 @@ done:
   return result;
 }
 
+#ifdef VMDCNDB_STREAM
+#include "cndb_binary.inc"
+
+/* Preserve the ordinary HDF5 data path for 4.0 Fast Start and 4.1, but
+ * never advertise a user block as an index on its size alone. */
+static int check_hybrid_header(hid_t file, const char *path, int remote, int hybrid) {
+  unsigned char buf[B5_HEAD];
+  hsize_t size;
+  if (H5Fget_filesize(file, &size) < 0 || size < 16384 + 8) return -1;
+  size_t n = size < sizeof(buf) ? (size_t)size : sizeof(buf);
+  if (remote) {
+    if (cndb_http_read(file, 0, n, buf)) return -1;
+  } else {
+    FILE *in = fopen(path, "rb");
+    if (!in) return -1;
+    size_t got = fread(buf, 1, n, in);
+    fclose(in);
+    if (got != n) return -1;
+  }
+  uint32_t len = b5_u32(buf+16);
+  if (memcmp(buf, hybrid ? "CNDB41\r\n" : "CNDB4S\r\n", 8) ||
+      b5_word(buf+8, 8, 0) != size || !len || len > 16384-24 ||
+      memcmp(buf+16384, "\211HDF\r\n\032\n", 8) ||
+      crc32(crc32(0, buf+24, len), buf+16384, (uInt)n-16384) != b5_u32(buf+20)) return -1;
+  for (size_t i = len+24; i < 16384; i++) if (buf[i]) return -1;
+  return 0;
+}
+#endif
+
+static const char *frame_key(handle_t *h, int row, char label[32]) {
+#ifdef VMDCNDB_STREAM
+  binary_track *t = h->binary;
+  if (t) {
+    uint64_t id = t->step ? t->first + t->step*row : b5_word(t->ids + 8*row, 8, 0);
+    snprintf(label, 32, "%s%llu", t->prefix, (unsigned long long)id);
+    return label;
+  }
+#endif
+  return h->frames[row].key;
+}
+
 static int load_coordinates(handle_t *h, int pos, float *coords) {
+#ifdef VMDCNDB_STREAM
+  if (h->binary) return binary_frame(h, pos, coords);
+#endif
   const char *key = h->frames[pos].key;
   if (h->coordinates >= 0) {
     hsize_t start[3] = {(hsize_t)pos, 0, 0}, count[3] = {1, (hsize_t)h->n, 3};
@@ -451,7 +520,8 @@ static int load_coordinates(handle_t *h, int pos, float *coords) {
  * the requested snapshot. Keep residue IDs to preserve gaps in the backbone. */
 static int select_observed_frame(handle_t *h, const char *key) {
   int index = 0;
-  while (index < h->nf && strcmp(h->frames[index].key, key)) index++;
+  char label[32];
+  while (index < h->nf && strcmp(frame_key(h, index, label), key)) index++;
   if (index == h->nf) return error("VMDCNDB_OBSERVED_FRAME must name an existing source frame");
   h->observed_xyz = calloc((size_t)h->n, 3 * sizeof(float));
   if (!h->observed_xyz || load_coordinates(h, index, h->observed_xyz) < 0) return -1;
@@ -516,8 +586,23 @@ static int packed_structure(handle_t *h) {
               (H5Tget_size(type) == 4 || H5Tget_size(type) == 8) &&
               !shape(d, 3, dims) && dims[1] > 0 && dims[1] < INT_MAX && dims[2] == 3;
   if (type >= 0) H5Tclose(type);
+  if (valid && !strcmp(h->format.version, "4.0"))
+    valid = H5Dget_offset(d) != HADDR_UNDEF;
+  if (valid && !strcmp(h->format.version, "4.1")) {
+    hid_t props = H5Dget_create_plist(d);
+    hsize_t shape[3];
+    valid = props >= 0 && H5Pget_layout(props) == H5D_CHUNKED &&
+            H5Pget_chunk(props, 3, shape) == 3 && shape[0] == 1 &&
+            shape[1] == dims[1] && shape[2] == 3 && H5Pget_nfilters(props) == 2;
+    for (unsigned j = 0; valid && j < 2; j++) {
+      size_t count = 0;
+      valid = H5Pget_filter2(props, j, NULL, &count, NULL, 0, NULL, NULL) ==
+              (j == 0 ? H5Z_FILTER_SHUFFLE : H5Z_FILTER_DEFLATE);
+    }
+    if (props >= 0) H5Pclose(props);
+  }
   if (!valid || read_frame_labels(h, dims[0]) < 0)
-    return error("Invalid v3 coordinates or frame_ids");
+    return error("Invalid packed coordinates or frame_ids");
   h->n = (int)dims[1];
   return 0;
 }
@@ -560,9 +645,17 @@ static int single_group(const char *name, void *data) {
 }
 
 static int open_url(handle_t *h, const char *path, const char *choice) {
-  h->file = cndb_http_open(path);
+  void *raw = NULL;
+  h->file = cndb_http_open(path, &raw);
+  if (raw) {
+    binary_source *src = NULL;
+    if (binary_probe(path, raw, &src) != 1) return -1;
+    int rc = binary_select(h, src, choice);
+    binary_release(src);
+    return rc;
+  }
   if (h->file < 0) return error("Unable to open remote CNDB via HTTP Range");
-  if (read_format(h->file, &h->format) < 0) return -1;
+  if (read_format(h->file, &h->format, path, 1) < 0) return -1;
   cndb_catalog *catalog = legacy_catalog(h->file, &h->format);
   if (catalog && (!choice || !*choice)) {
     choice = NULL;
@@ -588,7 +681,7 @@ static int open_hdf(handle_t *h, const char *path, int remote) {
 #endif
   } else {
     h->file=H5Fopen(path,H5F_ACC_RDONLY,H5P_DEFAULT);if(h->file<0)return -1;
-    if (read_format(h->file, &h->format) < 0 || open_groups(h, choice) < 0 ||
+    if (read_format(h->file, &h->format, path, 0) < 0 || open_groups(h, choice) < 0 ||
         read_hdf_structure(h) < 0) return -1;
   }
   const char *observed = getenv("VMDCNDB_OBSERVED_FRAME");
@@ -752,7 +845,18 @@ static void *open_reader(const char *path,const char *type,int *n) {
   int remote = !strncmp(path,"https://",8) || !strncmp(path,"http://",7);
   /* Save and restore the host HDF5 error handler rather than disabling it globally. */
   H5E_auto2_t old;void *client;H5Eget_auto2(H5E_DEFAULT,&old,&client);H5Eset_auto2(H5E_DEFAULT,NULL,NULL);
-  int rc = (remote || H5Fis_hdf5(path) > 0) ? open_hdf(h, path, remote) : open_text(h, path);
+  int rc;
+#ifdef VMDCNDB_STREAM
+  binary_source *src = NULL;
+  int native = remote ? 0 : binary_probe(path, NULL, &src);
+  if (native) {
+    rc = native < 0 ? -1 : binary_select(h, src, getenv("VMDCNDB_TRAJECTORY"));
+    binary_release(src);
+    const char *observed = getenv("VMDCNDB_OBSERVED_FRAME");
+    if (!rc && observed && *observed) rc = select_observed_frame(h, observed);
+  } else
+#endif
+  rc = (remote || H5Fis_hdf5(path) > 0) ? open_hdf(h, path, remote) : open_text(h, path);
   H5Eset_auto2(H5E_DEFAULT,old,client);
 #ifdef VMDCNDB_STREAM
   if (rc && h->needs_choice) queue_trajectory_choice(path);
@@ -778,7 +882,8 @@ static int read_frame(void *p,int n,molfile_timestep_t *ts) {
     h->current = next;
     return MOLFILE_SUCCESS;
   }
-  const char *key = h->frames[h->current].key;
+  char label[32];
+  const char *key = frame_key(h, h->current, label);
   if (h->observed_xyz) {
     memcpy(ts->coords, h->observed_xyz, (size_t)n * 3 * sizeof(float));
   } else if(h->text) {
@@ -803,7 +908,13 @@ static int read_frame(void *p,int n,molfile_timestep_t *ts) {
 }
 static void close_reader(void *p) {
   handle_t *h=p;if(!h)return;
-  for(int i=0;i<h->nf;i++)free(h->frames[i].key);free(h->frames);
+#ifdef VMDCNDB_STREAM
+  binary_close(h->binary);
+#endif
+  if (h->frames) {
+    for (int i = 0; i < h->nf; i++) free(h->frames[i].key);
+    free(h->frames);
+  }
   free(h->atoms);free(h->from);free(h->to);free(h->sites);free(h->observed_xyz);
   free(h->intervals);
   if(h->text)fclose(h->text);

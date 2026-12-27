@@ -9,6 +9,7 @@ typedef struct {
   char *source;
   hid_t file;
   cndb_catalog *catalog;
+  binary_source *binary;
   format_t format;
   Tcl_Obj *names;
   int remote, text, refs, has_root;
@@ -74,6 +75,7 @@ static void source_release(source_t *src) {
   if (!src || --src->refs) return;
   if (src->file >= 0) H5Fclose(src->file);
   if (src->catalog) cndb_catalog_free(src->catalog);
+  binary_release(src->binary);
   Tcl_DecrRefCount(src->names);
   free(src->source);
   free(src);
@@ -134,8 +136,20 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
   src->source = strdup(path);
   if (!src->source) goto fail;
   src->remote = !strncmp(path, "https://", 8) || !strncmp(path, "http://", 7);
+  void *raw = NULL;
+  if (src->remote) src->file = cndb_http_open(path, &raw);
+  if (!src->remote || raw) {
+    int native = binary_probe(path, raw, &src->binary);
+    if (native < 0) {
+      tcl_error(interp, "Cannot open file or invalid CNDB 5 directory.");
+      goto fail;
+    }
+    if (native) {
+      if (binary_names(src->binary, append_name, src->names)) goto fail;
+      return src;
+    }
+  }
   if (src->remote) {
-    src->file = cndb_http_open(path);
     if (src->file < 0) {
       tcl_error(interp, "Unable to open remote CNDB. Check HTTPS and HTTP 206 byte-range support.");
       goto fail;
@@ -154,7 +168,7 @@ static source_t *open_source(Tcl_Interp *interp, const char *path) {
     append_name("/", src->names);
     return src;
   }
-  if (read_format(src->file, &src->format) < 0) {
+  if (read_format(src->file, &src->format, path, src->remote) < 0) {
     tcl_error(interp, "Unsupported or malformed CNDB version.");
     goto fail;
   }
@@ -248,7 +262,9 @@ static Tcl_Obj *structure_dict(handle_t *h) {
 static Tcl_Obj *transfer_stats(session_t *session) {
   Tcl_Obj *result = Tcl_NewDictObj();
   unsigned long long requests = 0, bytes = 0, size = 0;
-  if (session->source->remote)
+  if (session->source->remote && session->source->binary)
+    cndb_raw_stats(session->source->binary->remote, &requests, &bytes, &size);
+  else if (session->source->remote)
     cndb_http_stats(session->reader->file, &requests, &bytes, &size);
   put_value(result, "requests", Tcl_NewWideIntObj(requests));
   put_value(result, "bytes", Tcl_NewWideIntObj(bytes));
@@ -257,10 +273,9 @@ static Tcl_Obj *transfer_stats(session_t *session) {
 }
 
 static int read_scaled(Tcl_Interp *interp, handle_t *h, int pos, float *coords) {
-  frame_t *frame = h->frames + pos;
   int rc;
   H5E_BEGIN_TRY {
-    rc = h->text ? text_frame(h, frame->offset, coords, 0) : load_coordinates(h, pos, coords);
+    rc = h->text ? text_frame(h, h->frames[pos].offset, coords, 0) : load_coordinates(h, pos, coords);
   } H5E_END_TRY;
   if (rc < 0) return tcl_error(interp, "Cannot read frame or its topology changed");
   for (int i = 0; i < h->n; i++) {
@@ -368,7 +383,7 @@ static int stream_position(Tcl_Interp *interp, session_t *session, int pos, int 
   if (pos < 0 || pos >= h->nf) return tcl_error(interp, "Frame position out of range");
   if (window_coordinates(interp, session, pos, radius) != TCL_OK) return TCL_ERROR;
   float *coords = session->coords;
-  frame_t *frame = h->frames + pos;
+  char label[32];
   int count = 0;
   double center[3] = {0, 0, 0};
   for (int i = 0; i < h->n; i++) {
@@ -409,7 +424,7 @@ static int stream_position(Tcl_Interp *interp, session_t *session, int pos, int 
   put_value(result, "bonds", adjacency);
   put_value(result, "observed", Tcl_NewIntObj(count));
   put_value(result, "position", Tcl_NewIntObj(pos));
-  put_value(result, "frame_id", Tcl_NewStringObj(frame->key, -1));
+  put_value(result, "frame_id", Tcl_NewStringObj(frame_key(h, pos, label), -1));
   Tcl_SetObjResult(interp, result);
   return TCL_OK;
 }
@@ -499,7 +514,9 @@ static int start_session(Tcl_Interp *interp, interpreter_t *state, source_t *src
   session->source = src;
   src->refs++;
   if (!h) goto fail;
-  if (src->text) {
+  if (src->binary) {
+    if (binary_select(h, src->binary, name)) goto fail;
+  } else if (src->text) {
     if (open_text(h, src->source) < 0) goto fail;
   } else {
     h->file = H5Freopen(src->file);

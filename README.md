@@ -32,13 +32,25 @@ the NDB visual viewer catalog. The bundled fallback contains 80 public links
 from Foldpark’s NDB catalog and the NDB checkout. Opening them requires the
 server to be reachable.
 
-The reader detects legacy and indexed HDF5 files, CNDB 2.1 compact frame
-tables and CNDB 3.0 coordinate arrays. The streaming panel shows the
+This development build detects legacy and indexed HDF5 files, CNDB 2.1
+compact tables, 3.0 and 4.0 arrays, 4.0 Fast Start, 4.1 hybrid files and
+native 5.0 archives. Use the same file dialog or URL field for all of
+them. No conversion, Python package or separate index is required.
+The streaming panel shows the
 declared version and index presence separately. In Tcl, use
 `dict get [::cndb::stats $m] format_version` and
 `dict get [::cndb::stats $m] indexed`. Files without a version marker
 report `legacy`; local text files report `ndb`. The slider counts positions
 from zero, while the displayed source IDs retain gaps and `t_` prefixes.
+
+For [native CNDB 5](https://github.com/junioreif/OpenMiChroM/blob/cndb-next/docs/source/Reference/cndb_archive_layout.rst),
+the first 32 KiB identify the trajectories. The reader requests the
+selected descriptor page and irregular IDs only if needed, reads types
+and genomic intervals, then fetches the requested frame directly. A jump
+does not require decoding earlier frames. Alignment and smoothing may
+request additional frames. VMD displays float32 coordinates; use
+OpenMiChroM for analysis at the file's original precision. Partial NaN
+triplets and infinities cannot be displayed.
 
 Public Dropbox file shares, Google Drive file links and OneDrive shares
 are translated to download links when recognized. A direct HTTPS link
@@ -350,6 +362,13 @@ VMD_CNDB_TEST_APP="$PWD/build/VMD-CNDB.app" VMD_CNDB_TEST_GUI=1 python3 -m pytes
 ```
 
 ## License
+
+Diego Barreto Gomes developed the original VMD CNDB reader. This reader
+builds on work by Angel Mendieta and the vmd-michrom-cndb contributors.
+HDF5 streaming follows Jim Robinson's hdf5-indexer convention. The C
+implementation uses HDF5, Tcl, libcurl and zlib; the native CNDB 5
+decoder follows the OpenMiChroM specification and does not use HDF5
+to decode coordinates.
 
 The reader is distributed under the [MIT License](LICENSE). VMD, its
 dependencies and the example data retain their own terms.

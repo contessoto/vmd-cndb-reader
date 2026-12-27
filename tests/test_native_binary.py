@@ -171,6 +171,129 @@ def test_reject_corrupt_native(launcher, tmp_path, fault):
     """)
 
 
+def adaptive(path, dtype, fault=""):
+    """Independent 5.1 vectors, plus a 5.0 track in the same directory."""
+    w = np.dtype(dtype).itemsize
+    bits, mantissa = 8*w, 23 if w == 4 else 52
+    origin = np.array([1, 8, -1], dtype="<f" + str(w)).tobytes()
+    # X doubles, Y halves, Z flips sign. Force a full-width, unaligned
+    # field on Z to exercise the low and high bits of each unsigned word.
+    axes = bytes([mantissa, mantissa, 0, 2, 1, bits])
+    row = (1 << (bits + 3)) - 2
+    fields = sum(row << (i*(bits + 3)) for i in range(3))
+    packed = b"\x03" + origin + axes + fields.to_bytes((3*(bits+3)+7)//8, "little")
+    shuffled = np.tile(np.array([1, 8, -1], dtype=dtype), (4, 1))
+    planes = shuffled.view("u1").reshape(-1, w).T.tobytes()
+    # Zero deltas at the origin encode to zero on all byte planes.
+    legacy = bytes(12*(w-2)) + zlib.compress(bytes(24))
+    payloads = [
+        b"\x01" + legacy, b"\x02" + zlib.compress(planes), packed,
+        b"\x04\x02" + origin + bytes([mantissa, mantissa, bits-1, 2, 1, 1, 0xee]),
+        b"\x04\x0f", b"\x04\x07" + origin, b"\x03" + origin + bytes(6),
+        np.arange(12, dtype=dtype).tobytes(),
+    ]
+    # Malformed payloads retain valid CRCs, so decoding has to reject them.
+    bad = {
+        "tag": b"\x05\x00", "short": b"\x04", "bitmap": b"\x04\xff",
+        "padding": packed[:-1] + b"\xff", "truncated": packed[:-1],
+        "shift": b"\x03" + origin + bytes([bits, 0, 0, 0, 0, 0]),
+        "width": b"\x03" + origin + bytes([1, 0, 0, bits, 0, 0]),
+        "origin": b"\x04\x07\x00", "suffix": b"\x04\x0f\x00",
+        "inflate": b"\x02" + zlib.compress(bytes(12*w + 1)),
+        "member": b"\x02" + zlib.compress(planes) + b"\0",
+    }
+    payloads[0] = bad.get(fault, payloads[0])
+    raw = bytearray(32768)
+    meta = page({"attrs": {}, "children": {}})
+    span = [len(raw), len(meta)]
+    raw.extend(meta)
+
+    def track(frames):
+        size = 8 + max(map(len, frames))
+        desc = dict(first=1, count=len(frames), step=1, prefix="", dtype=dtype, beads=4,
+                    metadata=span, offset=len(raw), slots=[size])
+        for i, payload in enumerate(frames):
+            crc = zlib.crc32(struct.pack("<II", i, 0) + payload)
+            raw.extend(struct.pack("<II", len(payload), crc) + payload.ljust(size-8, b"\0"))
+        return desc
+
+    entry = dict(track(payloads), codec="unknown" if fault == "codec" else "adaptive")
+    directory = dict(metadata=span, trajectories={"new": entry, "old": track([legacy])})
+    if fault not in ("missing-version", "old-codec"):
+        directory["version"] = "5.0" if fault == "version" else "5.1"
+    magic = b"CNDB5\r\n\x1a" if fault in ("old-codec", "old-version") else b"CNDB51\r\n"
+    data = page(directory)
+    struct.pack_into("<8sQII", raw, 0, magic, len(raw), len(data), zlib.crc32(data))
+    raw[24:24+len(data)] = data
+    path.write_bytes(raw)
+
+
+@pytest.mark.parametrize("dtype", ["<f4", "<f8", ">f4", ">f8"])
+def test_adaptive_and_legacy_tracks(tmp_path, launcher, dtype):
+    path = tmp_path / "mixed.cndb"
+    adaptive(path, dtype)
+    with range_server(path) as (source, requests):
+        result = run_vmd(launcher, tmp_path, source, """
+            puts "TRACKS=[::cndb::inspect $env(SOURCE)]"
+            foreach name {new old} {
+                set m [::cndb::open $env(SOURCE) -trajectory $name]
+                puts "VER$name=[dict get [::cndb::stats $m] format_version]"
+                set a [atomselect $m all]
+                foreach row [expr {$name eq "new" ? {7 3 4 5 2 6 0 1} : 0}] {
+                    ::cndb::frame $m $row
+                    puts "ROW$name$row=[concat {*}[$a get {x y z user}]]"
+                }
+                $a delete
+                ::cndb::close $m
+            }
+        """)
+    assert result["TRACKS"] == "new old"
+    assert result["VERnew"] == result["VERold"] == "5.1"
+    assert requests[0][:2] == (0, 32767)
+    same = np.tile([1, 8, -1], (4, 1))
+    sequence = np.array([[1, 8, -1], [2, 4, 1], [4, 2, -1], [8, 1, 1]])
+    expected = [np.zeros((4, 3)), same, sequence, sequence[[0, 0, 1, 2]], same, same,
+                same, np.arange(12).reshape(4, 3), np.zeros((4, 3))]
+    for i, frame in enumerate(expected):
+        key = "ROWold0" if i == 8 else f"ROWnew{i}"
+        coords = np.fromstring(result[key], sep=" ").reshape(4, 4)
+        visible = np.ones(4, dtype=bool)
+        visible[{3: [1], 4: [0, 1, 2, 3], 5: [0, 1, 2]}.get(i, [])] = False
+        np.testing.assert_array_equal(coords[:, 3], visible)
+        np.testing.assert_array_equal(coords[visible, :3], frame[visible])
+
+
+def test_adaptive_molfile_observed_snapshot(tmp_path, launcher):
+    path = tmp_path / "mixed.cndb"
+    adaptive(path, ">f8")
+    result = run_vmd(launcher, tmp_path, str(path), """
+        set env(VMDCNDB_TRAJECTORY) new
+        set env(VMDCNDB_OBSERVED_FRAME) 4
+        set m [mol new $env(SOURCE) type cndb waitfor all]
+        set a [atomselect $m all]
+        puts "SITES=[$a get resid]"
+        puts "XYZ=[concat {*}[$a get {x y z}]]"
+        $a delete
+        mol delete $m
+    """)
+    assert result["SITES"] == "1 3 4"
+    np.testing.assert_array_equal(np.fromstring(result["XYZ"], sep=" "), [1, 8, -1, 2, 4, 1, 4, 2, -1])
+
+
+@pytest.mark.parametrize("fault", ["tag", "short", "bitmap", "padding", "truncated", "shift",
+                                    "width", "origin", "suffix", "inflate", "member", "codec",
+                                    "missing-version", "version", "old-version", "old-codec"])
+def test_reject_invalid_adaptive(launcher, tmp_path, fault):
+    path = tmp_path / "bad.cndb"
+    adaptive(path, "<f8", fault)
+    run_vmd(launcher, tmp_path, str(path), """
+        if {![catch {
+            set m [::cndb::open $env(SOURCE) -trajectory new]
+            ::cndb::frame $m 0
+        }]} {error "Damaged 5.1 file accepted"}
+    """)
+
+
 @pytest.mark.parametrize("version", ["4.0", "4.1"])
 def test_hdf5_user_block(tmp_path, launcher, version):
     path = tmp_path / "hybrid.cndb"

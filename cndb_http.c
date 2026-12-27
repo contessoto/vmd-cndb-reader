@@ -411,7 +411,7 @@ hid_t cndb_http_open(const char *url, void **native) {
   hid_t file = H5I_INVALID_HID;
   char *download = cndb_download_url(url);
   remote_t *probe = download ? (remote_t *)open_remote(download, H5F_ACC_RDONLY, 0, 0) : NULL;
-  if (probe && probe->size >= 8 && !memcmp(probe->cache[0].data, "CNDB5\r\n\032", 8)) {
+  if (probe && probe->size >= 8 && cndb_native_version(probe->cache[0].data)) {
     *native = probe;
   } else if (probe) {
     remote_t **pending = &probe;

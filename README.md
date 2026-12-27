@@ -34,7 +34,7 @@ server to be reachable.
 
 This development build detects legacy and indexed HDF5 files, CNDB 2.1
 compact tables, 3.0 and 4.0 arrays, 4.0 Fast Start, 4.1 hybrid files and
-native 5.0 archives. Use the same file dialog or URL field for all of
+native 5.0 and experimental 5.1 archives. Use the same file dialog or URL field for all of
 them. No conversion, Python package or separate index is required.
 The streaming panel shows the
 declared version and index presence separately. In Tcl, use
@@ -43,11 +43,12 @@ declared version and index presence separately. In Tcl, use
 report `legacy`; local text files report `ndb`. The slider counts positions
 from zero, while the displayed source IDs retain gaps and `t_` prefixes.
 
-For [native CNDB 5](https://github.com/junioreif/OpenMiChroM/blob/cndb-next/docs/source/Reference/cndb_archive_layout.rst),
+For [native CNDB 5](https://github.com/junioreif/OpenMiChroM/blob/cndb-5.1/docs/source/Reference/cndb_archive_layout.rst),
 the first 32 KiB identify the trajectories. The reader requests the
 selected descriptor page and irregular IDs only if needed, reads types
 and genomic intervals, then fetches the requested frame directly. A jump
-does not require decoding earlier frames. Alignment and smoothing may
+does not require decoding earlier frames. A 5.1 archive can mix adaptive
+and unchanged 5.0 trajectories. Alignment and smoothing may
 request additional frames. VMD displays float32 coordinates; use
 OpenMiChroM for analysis at the file's original precision. Partial NaN
 triplets and infinities cannot be displayed.

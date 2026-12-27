@@ -1,4 +1,4 @@
-/* Native CNDB 5.0: share the exact same immutable source between inspection
+/* Native CNDB 5.x: share the exact same immutable source between inspection
  * and playback. See OpenMiChroM/docs/source/Reference/cndb_archive_layout.rst.
  * The binary reader never invokes HDF5 to parse the file, nor executes JSON. */
 #include "cndb_json.inc"
@@ -16,6 +16,7 @@ typedef struct {
   FILE *local;
   j5_doc directory;
   unsigned names, pages;
+  int version;
 } binary_source;
 
 typedef struct {
@@ -30,6 +31,7 @@ typedef struct binary_track {
   unsigned char *ids;
   char prefix[3];
   unsigned bytes, big, width, tiles, parts;
+  int adaptive;
   binary_segment segments[64];
 } binary_track;
 
@@ -142,13 +144,16 @@ static unsigned char *b5_section(binary_source *src, const b5_span *s, int paged
 
 static int b5_directory(binary_source *src) {
   unsigned char page[B5_HEAD];
-  if (b5_read(src, 0, sizeof(page), page) || memcmp(page, "CNDB5\r\n\032", 8) ||
+  if (b5_read(src, 0, sizeof(page), page) || !(src->version = cndb_native_version(page)) ||
       b5_word(page + 8, 8, 0) != src->size) return -1;
   uint32_t n = b5_u32(page + 16);
   if (!n || n > B5_HEAD - 24 || crc32(0, page + 24, n) != b5_u32(page + 20)) return -1;
   for (unsigned i = 24 + n; i < B5_HEAD; i++) if (page[i]) return -1;
   j5_doc *d = &src->directory;
   if (b5_parse(d, page + 24, n, B5_CATALOG)) return -1;
+  unsigned version = j5_field(d, 0, "version");
+  const char *label = j5_text(d, version);
+  if (src->version == 51 ? (!label || strcmp(label, "5.1")) : version != 0) return -1;
   src->names = j5_field(d, 0, "trajectories");
   src->pages = j5_field(d, 0, "pages");
   unsigned names = src->names, end = d->items[names].next;
@@ -189,7 +194,7 @@ static int binary_probe(const char *path, void *raw, binary_source **out) {
     fp = fopen(path, "rb");
     if (!fp) return -1;
     unsigned char sig[8];
-    if (fread(sig, 1, sizeof(sig), fp) != sizeof(sig) || memcmp(sig, "CNDB5\r\n\032", 8)) {
+    if (fread(sig, 1, sizeof(sig), fp) != sizeof(sig) || !cndb_native_version(sig)) {
       fclose(fp);
       return 0;
     }
@@ -298,6 +303,13 @@ done:
 static int b5_layout(handle_t *h, j5_doc *d, unsigned entry) {
   binary_track *t = h->binary;
   uint64_t beads, count, offset;
+  /* A 5.1 assembly may include unchanged 5.0 tracks. */
+  unsigned codec = j5_field(d, entry, "codec");
+  if (codec) {
+    const char *name = j5_text(d, codec);
+    if (t->src->version != 51 || !name || strcmp(name, "adaptive")) return -1;
+    t->adaptive = 1;
+  }
   const char *dtype = j5_text(d, j5_field(d, entry, "dtype"));
   if (!dtype || strlen(dtype) != 3 || !strchr("<>", dtype[0]) ||
       dtype[1] != 'f' || !strchr("48", dtype[2])) return -1;
@@ -347,6 +359,74 @@ static int b5_layout(handle_t *h, j5_doc *d, unsigned entry) {
   return (uint64_t)first == count ? b5_labels(h, d, entry, (unsigned)count) : -1;
 }
 
+/* The bit counts below are bounded by B5_TILE rows of three 64-bit words.
+ * Validate the entire packed stream before reading any individual field. */
+static int b5_padded(const unsigned char *p, unsigned bits) {
+  return bits % 8 && (p[bits/8] >> (bits%8));
+}
+
+static uint64_t b5_field_bits(const unsigned char *p, unsigned *bit, unsigned width) {
+  uint64_t value = 0;
+  for (unsigned used = 0; used < width;) {
+    unsigned start = *bit % 8, take = 8 - start;
+    if (take > width - used) take = width - used;
+    value |= (uint64_t)((p[*bit/8] >> start) & ((1u << take) - 1)) << used;
+    *bit += take;
+    used += take;
+  }
+  return value;
+}
+
+static int b5_packed(const unsigned char *p, unsigned size, unsigned n, unsigned w,
+                     int masked, float *xyz) {
+  const unsigned char *mask = NULL;
+  unsigned count = n;
+  if (masked) {
+    unsigned bytes = (n + 7)/8;
+    if (size < bytes || b5_padded(p, n)) return -1;
+    mask = p;
+    for (unsigned i = 0; i < n; i++) count -= (mask[i/8] >> (i%8)) & 1u;
+    p += bytes;
+    size -= bytes;
+  }
+  uint64_t prev[3] = {0};
+  if (count) {
+    if (size < 3*w) return -1;
+    /* Packed origins, unlike raw coordinates, are always little-endian. */
+    for (unsigned a = 0; a < 3; a++) prev[a] = b5_word(p + a*w, w, 0);
+    p += 3*w;
+    size -= 3*w;
+  }
+  const unsigned char *axes = p;
+  unsigned bits = 0;
+  if (count > 1) {
+    if (size < 6) return -1;
+    for (unsigned a = 0; a < 3; a++) {
+      if (axes[a] >= 8*w || axes[a] + axes[a+3] > 8*w) return -1;
+      bits += (count-1) * axes[a+3];
+    }
+    p += 6;
+    size -= 6;
+  }
+  if (size != (bits+7)/8 || b5_padded(p, bits)) return -1;
+  unsigned bit = 0, observed = 0;
+  for (unsigned i = 0; i < n; i++) {
+    if (mask && (mask[i/8] & (1u << (i%8)))) {
+      xyz[3*i] = xyz[3*i+1] = xyz[3*i+2] = NAN;
+      continue;
+    }
+    for (unsigned a = 0; a < 3; a++) {
+      if (observed) {
+        uint64_t zz = b5_field_bits(p, &bit, axes[a+3]);
+        prev[a] += ((zz >> 1) ^ (0ULL - (zz & 1))) << axes[a];
+      }
+      xyz[3*i+a] = (float)b5_real(prev[a], w);
+    }
+    observed++;
+  }
+  return 0;
+}
+
 static int b5_decode(const unsigned char *p, unsigned size, unsigned n,
                      const binary_track *t, float *xyz) {
   unsigned width = t->bytes, items = n*3, cut = items*(width-2);
@@ -354,6 +434,25 @@ static int b5_decode(const unsigned char *p, unsigned size, unsigned n,
     for (unsigned i = 0; i < items; i++)
       xyz[i] = (float)b5_real(b5_word(p+i*width, width, t->big), width);
     return 0;
+  }
+  if (t->adaptive) {
+    if (size < 2 || size > items*width) return -1;
+    unsigned tag = *p++;
+    size--;
+    if (tag == 3 || tag == 4) return b5_packed(p, size, n, width, tag == 4, xyz);
+    if (tag == 2) {
+      size_t length;
+      unsigned char *planes = b5_inflate(p, size, items*width, &length);
+      if (!planes || length != items*width) { free(planes); return -1; }
+      for (unsigned i = 0; i < items; i++) {
+        unsigned char word[8];
+        for (unsigned j = 0; j < width; j++) word[j] = planes[j*items+i];
+        xyz[i] = (float)b5_real(b5_word(word, width, t->big), width);
+      }
+      free(planes);
+      return 0;
+    }
+    if (tag != 1) return -1; /* 1 wraps the compressed 5.0 predictor below. */
   }
   if (size <= cut || size >= items*width) return -1;
   size_t used;
@@ -572,7 +671,7 @@ static int binary_select(handle_t *h, binary_source *src, const char *name) {
   if (!h->atoms) goto done;
   for (int i = 0; i < h->n; i++) atom_default(h->atoms+i, i);
   if (b5_annotations(h, d, entry)) goto done;
-  strcpy(h->format.version, "5.0");
+  strcpy(h->format.version, src->version == 51 ? "5.1" : "5.0");
   h->format.indexed = 1;
   rc = 0;
 done:
